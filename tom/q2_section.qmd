@@ -1,0 +1,340 @@
+```{python}
+#| label: q2-data
+#| include: false
+import os
+import shutil
+import urllib.error
+import urllib.request
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from IPython.display import Markdown, display
+from scipy.spatial import cKDTree
+from pyproj import Transformer
+
+# QUESTION 2: how many "professional landlords" are there?
+#
+# The idea in one line: the unit of analysis is the HOST, not the listing.
+# We build one row per host (host_id), and location is part of that row from the
+# start (how close a host's own listings are to each other), not added later.
+
+
+# ---- 1. Find the file  ----
+Q2_FILENAME = "20260917-London-listings.csv.gz"
+Q2_URL = f"https://orca.casa.ucl.ac.uk/~jreades/data/{Q2_FILENAME}"
+Q2_DIR = Path(os.environ.get("AIRBNB_DATA_DIR", "data"))
+Q2_FILE = None
+for folder in (Q2_DIR, Q2_DIR / "raw", Path(".")):
+    for name in (Q2_FILENAME, "20260917-London-listings.csv"):
+        if Q2_FILE is None and (folder / name).exists():
+            Q2_FILE = folder / name
+if Q2_FILE is None:
+    cache_path = Q2_DIR / Q2_FILENAME
+    tmp_path = cache_path.with_name(cache_path.name + ".part")
+    try:
+        Q2_DIR.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(Q2_URL, timeout=60) as resp, open(tmp_path, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        tmp_path.replace(cache_path)
+        Q2_FILE = cache_path
+    except (urllib.error.URLError, TimeoutError) as err:
+        tmp_path.unlink(missing_ok=True)
+        raise FileNotFoundError(
+            f"Could not find {Q2_FILENAME} in {Q2_DIR}/ and could not download it from {Q2_URL} ({err}). "
+            "Download it into ./data/ by hand, or set AIRBNB_DATA_DIR to the folder that holds it."
+        ) from err
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        Q2_FILE = Q2_URL    # read-only folder (e.g. a sandboxed render): read straight from the web
+
+# ---- 2. Assumptions (each one is explained in the text) --------------------
+Q2_CAP_NIGHTS = 90                 # London's legal limit on whole-home lets (Deregulation Act 2015, s.44)
+Q2_CEILING_NIGHTS = 253            # 365 - 253 = 112 nights left for an owner to live there
+Q2_LLW = 15.45 * 37.5 * 52         # London Living Wage 2026-27 x full-time hours = about £30,100
+Q2_BASE = dict(
+    long_let_min=30,       # a minimum stay of 30+ nights is treated as a tenancy, not a holiday let
+    include_stale=False,   # drop listings Inside Airbnb found only in an EARLIER scrape
+    require_booked=True,   # count a listing only if it has estimated bookings in the last year
+    price_cap=2000.0,      # nightly prices above this are left out of income figures only
+    review_rate=0.50,      # share of guests who leave a review (Inside Airbnb's own assumption)
+    cluster_m=300.0,       # "same block" = within 300 m (Airbnb blurs locations by up to 150 m)
+    scale_min=3,           # "scale" sign = 3+ active listings
+)
+Q2_SCENARIOS = [           # (what we change, the change). Each is run on its own.
+    ("70% of guests leave reviews", dict(review_rate=0.70)),
+    ("30% of guests leave reviews", dict(review_rate=0.30)),
+    ("a £1,000 price ceiling", dict(price_cap=1000.0)),
+    ("a £5,000 price ceiling", dict(price_cap=5000.0)),
+    ("treating only 90+ night minimums as long lets", dict(long_let_min=90)),
+    ("keeping listings missing from the latest search", dict(include_stale=True)),
+    ("keeping listings with no estimated bookings", dict(require_booked=False)),
+    ("a 150 m same-block distance", dict(cluster_m=150.0)),
+    ("a 600 m same-block distance", dict(cluster_m=600.0)),
+]
+
+# ---- 3. Load and tidy ------------------------------------------------------
+Q2_NEED = ["id", "host_id", "room_type", "price", "minimum_nights",
+           "estimated_occupancy_l365d", "latitude", "longitude"]
+Q2_WANT = Q2_NEED + ["source"]
+q2_raw = pd.read_csv(Q2_FILE, usecols=lambda c: c in Q2_WANT, low_memory=False)
+q2_missing = [c for c in Q2_NEED if c not in q2_raw.columns]
+if q2_missing:
+    raise KeyError(f"The listings file is missing these columns: {q2_missing}")
+
+def q2_prepare(raw):
+    """One tidy row per listing. Blanks stay blank (never silently turned into 0 or 1)."""
+    L = pd.DataFrame(index=raw.index)
+    L["host_id"] = pd.to_numeric(raw["host_id"], errors="coerce")
+    L["room_type"] = raw["room_type"]
+    # Strip currency signs and commas only. Minus signs are kept, so negatives are caught.
+    L["price"] = pd.to_numeric(raw["price"].astype(str).str.replace(r"[£$,\s]", "", regex=True),
+                               errors="coerce")
+    L["minn"] = pd.to_numeric(raw["minimum_nights"], errors="coerce")
+    L["nights0"] = pd.to_numeric(raw["estimated_occupancy_l365d"], errors="coerce")
+    L["stale"] = (raw["source"].astype(str).str.lower().eq("previous scrape")
+                  if "source" in raw.columns else False)
+    L["whole"] = L["room_type"].eq("Entire home/apt")
+    L["hotel"] = L["room_type"].eq("Hotel room")
+    # Latitude/longitude -> British National Grid (metres), so distances are real distances
+    to_bng = Transformer.from_crs("EPSG:4326", "EPSG:27700", always_xy=True)
+    L["x"], L["y"] = to_bng.transform(pd.to_numeric(raw["longitude"], errors="coerce").to_numpy(),
+                                      pd.to_numeric(raw["latitude"], errors="coerce").to_numpy())
+    return L
+
+q2_L = q2_prepare(q2_raw)
+
+# ---- 4. Location from the start: nearest OTHER listing of the same host ----
+def q2_nearest_same_host(C):
+    """For each listing, distance (m) to the closest other listing run by the same host.
+    A simple brute-force check done for every host. inf = no other listing / no coordinates."""
+    xy = C[["x", "y"]].to_numpy()
+    out = np.full(len(C), np.inf)
+    for pos in C.groupby("host_id", sort=False).indices.values():
+        if len(pos) < 2:
+            continue
+        ok = pos[np.isfinite(xy[pos]).all(axis=1)]
+        if len(ok) < 2:
+            continue
+        dist, _ = cKDTree(xy[ok]).query(xy[ok], k=2)   # k=2: itself, then its nearest neighbour
+        out[ok] = dist[:, 1]
+    return pd.Series(out, index=C.index)
+
+Q2_NN_CACHE = {}   # the nearest-neighbour step is slow, so reuse it when the set of listings is unchanged
+
+# ---- 5. Build the host table under one set of assumptions ------------------
+def q2_analyse(L, p):
+    nights = np.minimum(L["nights0"] * (0.50 / p["review_rate"]), 255.0)   # rescale if review rate differs
+    long_let = L["minn"] >= p["long_let_min"]                               # blank minimum stay = not a long let
+    stale = L["stale"] & (not p["include_stale"])
+    booked = (nights > 0) if p["require_booked"] else pd.Series(True, index=L.index)
+    counted = ~long_let & ~stale & booked & ~L["hotel"] & L["host_id"].notna()
+
+    price_ok = L["price"].between(0.01, p["price_cap"])
+    rev = (nights * L["price"]).where(price_ok)          # estimated income; blank where no usable price
+
+    C = L.loc[counted, ["host_id", "whole", "x", "y"]].copy()
+    C["nights"], C["rev"] = nights[counted], rev[counted]
+    key = (p["long_let_min"], p["include_stale"], p["require_booked"])
+    if key not in Q2_NN_CACHE:
+        Q2_NN_CACHE[key] = q2_nearest_same_host(C)
+    C["nn_m"] = Q2_NN_CACHE[key]
+
+    C["over90"] = C["whole"] & (C["nights"] > Q2_CAP_NIGHTS)
+    C["ceil"] = C["whole"] & (C["nights"] >= Q2_CEILING_NIGHTS)
+    C["close"] = C["nn_m"] <= p["cluster_m"]
+
+    g = C.groupby("host_id")
+    H = pd.DataFrame({"n": g.size(), "n_over90": g["over90"].sum(), "n_ceil": g["ceil"].sum(),
+                      "n_close": g["close"].sum(), "rev": g["rev"].sum(min_count=1)})
+    # The four signs. Each fails in a different way, so we ask for two or more.
+    H["s_scale"] = H["n"] >= p["scale_min"]
+    H["s_behav"] = H["n_over90"] >= 1
+    H["s_income"] = H["rev"] >= Q2_LLW            # blank income counts as "no"
+    H["s_place"] = H["n_close"] >= 2              # at least two of the host's listings sit close together
+    H["signs"] = H[["s_scale", "s_behav", "s_income", "s_place"]].sum(axis=1)
+    return H, C
+
+def q2_block(H, C, mask):
+    sub = H[mask]
+    rev_total = H["rev"].sum()
+    return dict(n=int(mask.sum()), pct=float(mask.mean()),
+                list_pct=float(sub["n"].sum() / len(C)),
+                rev_pct=float(sub["rev"].sum() / rev_total) if rev_total > 0 else float("nan"))
+
+q2_H, q2_C = q2_analyse(q2_L, Q2_BASE)
+Q2S = dict(
+    list2=q2_block(q2_H, q2_C, q2_H["n"] >= 2),
+    scale=q2_block(q2_H, q2_C, q2_H["s_scale"]),
+    over90=q2_block(q2_H, q2_C, q2_H["s_behav"]),
+    ceil=q2_block(q2_H, q2_C, q2_H["n_ceil"] >= 1),
+    income=q2_block(q2_H, q2_C, q2_H["s_income"]),
+    place=q2_block(q2_H, q2_C, q2_H["s_place"]),
+    s1=q2_block(q2_H, q2_C, q2_H["signs"] >= 1),
+    s2=q2_block(q2_H, q2_C, q2_H["signs"] >= 2),
+    s3=q2_block(q2_H, q2_C, q2_H["signs"] >= 3),
+)
+
+# ---- 6. Re-run under each alternative assumption, one at a time ------------
+q2_sens = [("our base case", Q2S["s2"]["n"])]
+for label, change in Q2_SCENARIOS:
+    Hs, Cs = q2_analyse(q2_L, {**Q2_BASE, **change})
+    q2_sens.append((label, int((Hs["signs"] >= 2).sum())))
+q2_base_n = Q2S["s2"]["n"]
+q2_alt = q2_sens[1:]
+q2_lo = min(q2_alt, key=lambda t: t[1])
+q2_hi = max(q2_alt, key=lambda t: t[1])
+q2_big = max(q2_alt, key=lambda t: abs(t[1] - q2_base_n))
+q2_lo_n, q2_hi_n = min(q2_lo[1], q2_base_n), max(q2_hi[1], q2_base_n)
+
+q2_model_only = int(((q2_H["signs"] >= 2) & ~q2_H["s_scale"] & ~q2_H["s_place"]).sum())
+
+# ---- 7. Skew: why the average and the middle host differ -------------------
+q2_rv = q2_H["rev"].dropna()
+q2_mean, q2_med = q2_rv.mean(), q2_rv.median()
+q2_top = q2_rv.nlargest(max(int(round(len(q2_rv) * 0.10)), 1))
+q2_top10_share = q2_top.sum() / q2_rv.sum()
+q2_top10_multi = float((q2_H.loc[q2_top.index, "n"] >= 2).mean())
+
+# ---- 8. What we set aside, in order (so the counts add up) -----------------
+q2_steps, q2_left = {}, pd.Series(True, index=q2_L.index)
+for label, cond in [("long", q2_L["minn"] >= Q2_BASE["long_let_min"]), ("stale", q2_L["stale"]),
+                    ("hotel", q2_L["hotel"]), ("nobook", ~(q2_L["nights0"] > 0)),
+                    ("nohost", q2_L["host_id"].isna())]:
+    q2_steps[label] = int((q2_left & cond).sum())
+    q2_left &= ~cond
+q2_kept = int(q2_left.sum())
+q2_price_over = int((q2_C["rev"].isna() & (q2_L.loc[q2_C.index, "price"] > Q2_BASE["price_cap"])).sum())
+
+# ---- 9. Portfolio-size bands for the figure --------------------------------
+q2_bands = pd.cut(q2_H["n"], [0, 1, 2, 4, 10, np.inf], labels=["1", "2", "3–4", "5–10", "11+"])
+Q2_BANDS = pd.DataFrame({
+    "hosts_pct": q2_bands.value_counts(normalize=True).sort_index() * 100,
+    "listings_pct": q2_H.groupby(q2_bands, observed=False)["n"].sum() / q2_H["n"].sum() * 100,
+})
+
+# ---- 10. Formatting helpers and the numbers quoted in the text -------------
+def q2_n(x):                 # counts that are estimates: 2 significant figures (12,345 -> 12,000)
+    x = float(x)
+    return f"{float(f'{x:.2g}'):,.0f}" if x >= 100 else f"{x:,.0f}"
+def q2_pct(x, d=0): return f"{x * 100:.{d}f}%"
+def q2_gbp(x): return "£" + q2_n(x)
+
+big = q2_H["n"] >= 11
+if (q2_mean / q2_med) >= 1.5 and q2_top10_multi >= 0.5:
+    q2_skew = (f"The average host earns about {q2_gbp(q2_mean)} a year, but the median (middle) host only about "
+               f"{q2_gbp(q2_med)}: the top 10% of hosts take {q2_pct(q2_top10_share)} of all income, and "
+               f"{q2_pct(q2_top10_multi)} of them run more than one listing. So averages overstate what an ordinary "
+               f"host makes, and a rule aimed at the “typical” landlord would miss the operators behind much of the activity.")
+else:
+    q2_skew = (f"The average host earns about {q2_gbp(q2_mean)} a year and the median (middle) host about "
+               f"{q2_gbp(q2_med)}. Income is less concentrated here than the “few big operators” picture suggests, "
+               f"though the top 10% of hosts still take {q2_pct(q2_top10_share)} of it.")
+
+q2_range_x = Q2S["s1"]["n"] / max(Q2S["s3"]["n"], 1)
+q2_alt_x = q2_hi_n / max(q2_lo_n, 1)
+q2_conf = (f"The loosest test finds {q2_range_x:.1f} times as many hosts as the strictest, and our alternative data "
+           f"choices move the best estimate by {(q2_lo_n / q2_base_n - 1) * 100:+.0f}% to "
+           f"{(q2_hi_n / q2_base_n - 1) * 100:+.0f}%, so ".replace("-", "−")
+           + ("the definition matters more than any data choice we tested." if q2_range_x > q2_alt_x
+              else "our data choices matter as much as the definition."))
+
+K2 = {
+    "model_only_pct": q2_pct(q2_model_only / max(q2_base_n, 1)),
+    "nobook_txt": f"{q2_steps['nobook']:,} with no estimated bookings in the last year"
+                  + (f" (plus {q2_steps['nohost']:,} with no host ID)" if q2_steps["nohost"] else ""),
+    "hosts_n": q2_n(len(q2_H)),
+    "c2_n": q2_n(Q2S["s2"]["n"]), "c2_pct": q2_pct(Q2S["s2"]["pct"]),
+    "rng_lo": q2_n(Q2S["s3"]["n"]), "rng_hi": q2_n(Q2S["s1"]["n"]),
+    "single_pct": q2_pct((q2_H["n"] == 1).mean()),
+    "big_n": q2_n(big.sum()), "big_pct": q2_pct(big.mean(), 1),
+    "big_list_pct": q2_pct(q2_H.loc[big, "n"].sum() / q2_H["n"].sum()),
+    "skew": q2_skew, "conf": q2_conf,
+    "n_total": f"{len(q2_L):,}", "n_long": f"{q2_steps['long']:,}", "n_stale": f"{q2_steps['stale']:,}",
+    "n_hotel": f"{q2_steps['hotel']:,}", "n_nobook": f"{q2_steps['nobook']:,}",
+    "n_kept": f"{q2_kept:,}", "n_price_over": f"{q2_price_over:,}",
+    "price_cap": f"£{Q2_BASE['price_cap']:,.0f}",
+    "sens_lo": q2_n(q2_lo_n), "sens_hi": q2_n(q2_hi_n), "sens_big": q2_big[0],
+    "llw": f"£{round(Q2_LLW, -2):,.0f}", "scale_min": str(Q2_BASE["scale_min"]),
+    "cluster_m": f"{Q2_BASE['cluster_m']:.0f}", "blur_m": "150", "ceil": str(Q2_CEILING_NIGHTS),
+    "left": str(365 - Q2_CEILING_NIGHTS), "long_min": str(Q2_BASE["long_let_min"]),
+}
+
+_empty = [k for k, v in K2.items() if str(v).strip() == ""]
+if _empty:
+    raise ValueError(f"These inline values are empty and would print as raw code in the PDF: {_empty}")
+
+# ---- 11. The table shown to the Mayor --------------------------------------
+def q2_row(label, b, bold=False):
+    cells = [label, q2_n(b["n"]), q2_pct(b["pct"]), q2_pct(b["list_pct"]), q2_pct(b["rev_pct"])]
+    return "| " + " | ".join(f"**{c}**" if bold else c for c in cells) + " |"
+Q2_TABLE_MD = "\n".join([
+    "| Test | Hosts | % of hosts | Share of listings | Share of income |",
+    "|:----------------------------------------|---------:|---------:|----------:|----------:|",
+    q2_row("2+ listings (headcount only)", Q2S["list2"]),
+    q2_row(f"Scale: {Q2_BASE['scale_min']}+ listings", Q2S["scale"]),
+    q2_row(f"Behaviour: whole home over {Q2_CAP_NIGHTS} nights", Q2S["over90"]),
+    q2_row(f"…of which {Q2_CEILING_NIGHTS}+ nights", Q2S["ceil"]),
+    q2_row("Income: above Living Wage level", Q2S["income"]),
+    q2_row(f"Place: 2+ listings within {Q2_BASE['cluster_m']:.0f} m", Q2S["place"]),
+    q2_row("Any one sign", Q2S["s1"]),
+    q2_row("Two or more signs (working definition)", Q2S["s2"], bold=True),
+    q2_row("Three or more signs", Q2S["s3"]),
+])
+```
+
+## 2. How many "professional landlords" are there?
+
+**Short answer.** About `{python} K2["c2_n"]` Airbnb hosts look professional, roughly `{python} K2["c2_pct"]` of the `{python} K2["hosts_n"]` active hosts, within a range of `{python} K2["rng_lo"]` to `{python} K2["rng_hi"]` depending on how strict the test is. Nobody can give an exact figure from public data, and that lack of visibility is the main finding.
+
+**The law exists, but cannot be enforced without data.** London homes may be let for at most 90 nights a year without planning permission [@deregulation2015], but boroughs have no routine access to booking data, which London Councils says stops officers spotting breaches [@londoncouncils2020]. The answer depends on who holds the data: figures Airbnb gave Hackney implied under 3% of its Airbnb properties broke the limit, while Camden's own research found 48% did in 2019 (different boroughs and methods, so not like-for-like) [@londoncouncils2020]. The national register that would help is not yet live; Government expects it from March 2027 [@govuk_register]. We therefore use Inside Airbnb, an independent scrape of one platform, not endorsed by Airbnb [@insideairbnb].
+
+**What makes a landlord "professional"?** There is no legal definition, so we look for signs of running a business, not renting a spare room. No single sign is reliable, so we use four that fail in different ways and call a host professional if they show **two or more**:
+
+- *Scale:* `{python} K2["scale_min"]`+ active listings. Misses a one-flat business; can catch a resident renting rooms.
+- *Behaviour:* a whole home booked over 90 nights. Above about `{python} K2["ceil"]` nights, an owner has only `{python} K2["left"]` nights a year to live there, so it is unlikely to be their main home.
+- *Income:* estimated gross earnings above a full-time London Living Wage, about `{python} K2["llw"]` [@llw2026]. This is revenue, not profit.
+- *Place:* two or more of a host's listings within `{python} K2["cluster_m"]` m, a rough proxy for one block. Airbnb blurs locations by up to `{python} K2["blur_m"]` m [@insideairbnb], so we double that.
+
+@tbl-q2-rules shows what each sign catches.
+
+```{python}
+#| label: tbl-q2-rules
+#| tbl-cap: "What each test catches: share of hosts, of listings and of estimated income."
+#| echo: false
+#| warning: false
+#| tbl-colwidths: [46, 13, 13, 14, 14]
+display(Markdown(Q2_TABLE_MD))
+```
+
+**Why the numbers need care.**
+
+- *A few operators pull the average up.* `{python} K2["skew"]` Overall, `{python} K2["single_pct"]` of hosts run one listing, while the `{python} K2["big_n"]` with more than ten run `{python} K2["big_list_pct"]` of listings (@fig-q2-tail). In 2019 the GLA found 84% single-listing hosts, and 15% of active lets run by the 1% with more than ten [@gla2020].
+- *A host is not always a landlord.* Some large hosts are probably agencies managing homes for owners, which our data cannot reveal. The number of owners is unknown, and registering hosts would catch the manager, not necessarily the owner.
+- *Bookings and income are estimates, from one platform.* Inside Airbnb infers nights from guest reviews, assuming half of guests review and a three-night stay, capped at 70% of the year [@insideairbnb]. More reviewers than assumed means we over-count busy homes; fewer, under-count. At the cap we cannot tell 255 nights from 365. Other platforms are invisible, so true numbers are probably higher [@gla2020].
+
+```{python}
+#| label: fig-q2-tail
+#| fig-cap: "Share of hosts and share of listings, by the number of active listings a host runs."
+#| fig-height: 2.4
+#| echo: false
+#| warning: false
+fig, ax = plt.subplots(figsize=(6.4, 2.4))
+xpos, wid = np.arange(len(Q2_BANDS)), 0.38
+b1 = ax.bar(xpos - wid / 2, Q2_BANDS["hosts_pct"], wid, color="#2a9d8f", label="% of hosts")
+b2 = ax.bar(xpos + wid / 2, Q2_BANDS["listings_pct"], wid, color="#c8553d", label="% of listings")
+for bars in (b1, b2):
+    for b in bars:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 1, f"{b.get_height():.0f}%",
+                ha="center", fontsize=8)
+ax.set_xticks(xpos); ax.set_xticklabels(Q2_BANDS.index.astype(str))
+ax.set_xlabel("Active listings per host"); ax.set_ylabel("%")
+ax.set_ylim(0, max(Q2_BANDS.max()) * 1.18)
+ax.legend(frameon=False, fontsize=8)
+for sp in ("top", "right"): ax.spines[sp].set_visible(False)
+plt.tight_layout(); plt.show()
+```
+
+**What we did to the data.** Of `{python} K2["n_total"]` listings we set aside `{python} K2["n_long"]` with minimum stays of `{python} K2["long_min"]`+ nights (closer to tenancies than holiday lets), `{python} K2["n_stale"]` missing from the latest search (possibly gone), `{python} K2["n_hotel"]` hotel rooms and `{python} K2["nobook_txt"]`, leaving `{python} K2["n_kept"]` active listings. Prices above `{python} K2["price_cap"]` a night (`{python} K2["n_price_over"]` listings) may be placeholders or genuine luxury lets, so they are left out of income figures only. Changing each choice in turn, plus the review-rate and distance assumptions, moves our best estimate between `{python} K2["sens_lo"]` and `{python} K2["sens_hi"]` hosts; the largest swing came with this change: *`{python} K2["sens_big"]`*.
+
+**How confident are we?** `{python} K2["conf"]` Because behaviour and income both come from the same estimated nights, `{python} K2["model_only_pct"]` of our professional hosts qualify only through those estimates. We know least about who owns the homes behind the listings. Until boroughs can see who is letting what, any cut-off, whether two listings, five or an income line, will be applied largely blind; the register due in 2027 is the first step.
