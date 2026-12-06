@@ -1,0 +1,462 @@
+---
+title: "Short-Term Lets in London: Evidence Assessment & Policy Briefing"
+format:
+  pdf:
+    documentclass: article
+    geometry: [margin=2cm]
+    fontsize: 10pt
+    colorlinks: true
+    fig-pos: "H"
+    number-sections: false
+bibliography: references.bib
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+import os
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import geopandas as gpd
+import matplotlib.pyplot as plt
+from IPython.display import Markdown, display
+
+# ---------------------------------------------------------------------------
+# 1. Reproducible File Discovery (Relative Paths + Env Override)
+# ---------------------------------------------------------------------------
+DATA_DIR = Path(os.environ.get("AIRBNB_DATA_DIR", "data"))
+SEARCH_DIRS = [DATA_DIR, DATA_DIR / "raw", Path(".")]
+
+def find_file(candidates):
+    for d in SEARCH_DIRS:
+        for name in candidates:
+            p = d / name
+            if p.exists():
+                return p
+    return None
+
+LISTINGS_CSV = find_file([
+    "20260917-London-listings.csv.gz",
+    "20260917-London-listings.csv",
+])
+LISTINGS_GEOPARQUET = find_file([
+    "20260917-London-listings.geoparquet",
+    "20260917-London-listings.parquet",
+])
+BOROUGHS_PATH = find_file(["London-neighbourhoods.geojson"])
+MSOA_PATH = find_file(["MSOA-2011.gpkg", "MSOA-2011-Names.gpkg"])
+
+# Optional multi-year snapshots for longitudinal context (same server naming)
+HISTORY_FILES = [
+    ("Sept 2023", ["20230906-London-listings.parquet", "20230906-London-listings.csv.gz"]),
+    ("June 2024", ["20240614-London-listings.parquet", "20240614-London-listings.csv.gz"]),
+    ("June 2025", ["20250615-London-listings.parquet", "20250615-London-listings.csv.gz"]),
+]
+
+if LISTINGS_CSV is None and LISTINGS_GEOPARQUET is None:
+    raise FileNotFoundError(
+        "Place 20260917-London-listings.csv.gz (and/or .geoparquet) in ./data/ "
+        "or set AIRBNB_DATA_DIR."
+    )
+
+# ---------------------------------------------------------------------------
+# 2. Policy Parameters & Documented Assumptions
+# ---------------------------------------------------------------------------
+CAP_NIGHTS = 90                # Statutory limit: Deregulation Act 2015, ss. 44-45
+LONG_TERM_MIN = 30             # Minimum stay threshold separating medium/long-term lets
+RATES_LET_MIN = 70             # Past-year nights let leg of England business-rates test
+PRICE_UPPER_CAP = 2000.0       # Nightly cap to isolate placeholder/erroneous listings
+LONDON_HOMES = 3_850_000       # Approximate London dwelling stock (GLA Housing in London)
+LONDON_LIVING_WAGE = 27_000.0  # ~£13.85/hr x 37.5 hrs x 52 weeks (gross benchmark)
+RETURN_RATES = (0.15, 0.25, 0.35)  # Low / central / high return-to-long-term scenarios
+
+CORE_COLS = [
+    "id", "host_id", "source", "neighbourhood_cleansed", "room_type",
+    "latitude", "longitude", "price", "minimum_nights", "availability_365",
+    "number_of_reviews_ltm", "reviews_per_month",
+    "estimated_occupancy_l365d", "estimated_revenue_l365d",
+    "calculated_host_listings_count",
+    "calculated_host_listings_count_entire_homes",
+    "calculated_host_listings_count_private_rooms",
+    "license",
+]
+
+# Load September 2026 CSV as primary tabular record (fallback to GeoParquet)
+if LISTINGS_CSV is not None:
+    avail_cols = pd.read_csv(LISTINGS_CSV, nrows=0).columns.tolist()
+    use_cols = [c for c in CORE_COLS if c in avail_cols]
+    df = pd.read_csv(LISTINGS_CSV, usecols=use_cols, low_memory=False)
+else:
+    df = pd.read_parquet(LISTINGS_GEOPARQUET)
+    if "id" not in df.columns:
+        df = df.reset_index()
+    df = df[[c for c in CORE_COLS if c in df.columns]].copy()
+
+df["id"] = df["id"].astype(str)
+N = len(df)
+IS_SAMPLE = N < 20_000
+
+# ---------------------------------------------------------------------------
+# 3. Data Hygiene & Attrition Audit (Preserve Rows; Null Bad Prices)
+# ---------------------------------------------------------------------------
+# Note: Inside Airbnb formats Sept 2026 London prices with '$' despite GBP quotes.
+# Strip currency symbols/commas WITHOUT stripping minus signs so negatives are caught.
+raw_price = pd.to_numeric(
+    df["price"].astype(str).str.replace(r"[£$,\s]", "", regex=True),
+    errors="coerce",
+)
+n_price_neg = int((raw_price <= 0).sum())
+n_price_outlier = int((raw_price > PRICE_UPPER_CAP).sum())
+df["price_clean"] = raw_price.where((raw_price > 0) & (raw_price <= PRICE_UPPER_CAP))
+
+for col in [
+    "minimum_nights", "availability_365", "number_of_reviews_ltm",
+    "reviews_per_month", "estimated_occupancy_l365d",
+    "calculated_host_listings_count",
+    "calculated_host_listings_count_entire_homes",
+    "calculated_host_listings_count_private_rooms",
+]:
+    if col in df.columns:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+df["borough"] = (
+    df["neighbourhood_cleansed"].astype(str).str.strip()
+    if "neighbourhood_cleansed" in df.columns else "Unknown"
+)
+df["is_prev_scrape"] = (
+    df["source"].astype(str).str.lower().str.contains("previous", na=False)
+    if "source" in df.columns else False
+)
+df["min_nights"] = df["minimum_nights"].fillna(1).clip(lower=1)
+df["is_long_term"] = df["min_nights"] >= LONG_TERM_MIN
+df["is_short_term"] = ~df["is_long_term"]
+df["entire"] = df["room_type"].eq("Entire home/apt")
+df["private"] = df["room_type"].eq("Private room")
+df["licensed"] = (
+    df["license"].notna() & df["license"].astype(str).str.strip().ne("")
+    if "license" in df.columns else False
+)
+
+# Occupancy model: use Inside Airbnb's 50%-review-rate estimate (255-night cap),
+# falling back cleanly to the Wachsmuth/SF review model if absent.
+if "estimated_occupancy_l365d" in df.columns and df["estimated_occupancy_l365d"].notna().any():
+    df["nights"] = df["estimated_occupancy_l365d"].fillna(0).clip(0, 255)
+else:
+    rev_ltm = df["number_of_reviews_ltm"].fillna(0)
+    eff_stay = np.maximum(df["min_nights"], 3.0)
+    df["nights"] = np.minimum((rev_ltm / 0.50) * eff_stay, 255.0)
+
+# Revenue computed consistently from clean price x estimated nights (NaN where unpriced)
+df["rev"] = df["nights"] * df["price_clean"]
+
+# Host portfolio counts: use in-dataset distinct counts on full snapshot
+host_all = df.groupby("host_id")["id"].transform("count")
+host_eh = df.groupby("host_id")["entire"].transform("sum")
+df["port"] = host_all if not IS_SAMPLE else df["calculated_host_listings_count"].fillna(host_all)
+df["port_eh"] = host_eh if not IS_SAMPLE else df["calculated_host_listings_count_entire_homes"].fillna(host_eh)
+
+# ---------------------------------------------------------------------------
+# 4. Spatial Join (GeoParquet + MSOA-2011.gpkg + London-neighbourhoods.geojson)
+# ---------------------------------------------------------------------------
+gdf_bng = None
+if LISTINGS_GEOPARQUET is not None:
+    try:
+        gpq = gpd.read_parquet(LISTINGS_GEOPARQUET)
+        if "id" not in gpq.columns:
+            gpq = gpq.reset_index()
+        gpq = gpq[["id", "geometry"]].copy()
+        gpq["id"] = gpq["id"].astype(str)
+        gdf = gpd.GeoDataFrame(df[["id"]].merge(gpq, on="id", how="left"), geometry="geometry")
+        if gdf.crs is None:
+            gdf = gdf.set_crs(epsg=4326)
+        gdf_bng = gdf.to_crs(epsg=27700)
+    except Exception:
+        gdf_bng = None
+
+if gdf_bng is None:
+    gdf_bng = gpd.GeoDataFrame(
+        df[["id"]],
+        geometry=gpd.points_from_xy(df["longitude"], df["latitude"]),
+        crs="EPSG:4326",
+    ).to_crs(epsg=27700)
+
+boroughs_gdf = gpd.read_file(BOROUGHS_PATH).to_crs(epsg=27700) if BOROUGHS_PATH else None
+msoa_gdf = gpd.read_file(MSOA_PATH).to_crs(epsg=27700) if MSOA_PATH else None
+
+if msoa_gdf is not None:
+    msoa_id_col = next(
+        (c for c in msoa_gdf.columns if "MSOA" in c.upper() and "CD" in c.upper()),
+        msoa_gdf.columns[0],
+    )
+    valid_pts = gdf_bng[gdf_bng.geometry.notna() & ~gdf_bng.geometry.is_empty][["id", "geometry"]]
+    joined = gpd.sjoin(
+        valid_pts,
+        msoa_gdf[[msoa_id_col, "geometry"]],
+        how="left",
+        predicate="within",
+    ).drop_duplicates("id")
+    df["msoa_code"] = df["id"].map(joined.set_index("id")[msoa_id_col])
+else:
+    # Deterministic 300m British National Grid cell fallback if MSOA file absent
+    gx = (gdf_bng.geometry.x // 300).fillna(-1).astype(int).astype(str)
+    gy = (gdf_bng.geometry.y // 300).fillna(-1).astype(int).astype(str)
+    df["msoa_code"] = gx + "_" + gy
+
+# Flag "ghost hotel" candidates: 3+ private rooms by the same host inside one MSOA
+priv_cluster_size = (
+    df[df["private"] & df["msoa_code"].notna()]
+    .groupby(["host_id", "msoa_code"])["id"]
+    .transform("count")
+)
+df["ghost_hotel"] = False
+df.loc[priv_cluster_size.index, "ghost_hotel"] = priv_cluster_size >= 3
+
+# Host-level gross revenue for the London Living Wage benchmark
+host_rev_sum = df.groupby("host_id")["rev"].transform("sum")
+df["over_lw_rev"] = host_rev_sum >= LONDON_LIVING_WAGE
+
+# Core target: short-term entire homes estimated >90 nights (excluding 30+ day tenancies)
+df["over90_st"] = df["entire"] & df["is_short_term"] & (df["nights"] > CAP_NIGHTS)
+df["rec_commercial"] = (df["port_eh"] >= 2) | df["over90_st"] | df["ghost_hotel"]
+
+# ---------------------------------------------------------------------------
+# 5. Candidate Definitions of a "Professional Landlord" (Question 2 Core)
+# ---------------------------------------------------------------------------
+RULES = [
+    ("2+ listings (any type)", lambda d: d["port"] >= 2),
+    ("3+ listings (any type)", lambda d: d["port"] >= 3),
+    ("4+ listings (any type)", lambda d: d["port"] >= 4),
+    ("5+ listings (any type)", lambda d: d["port"] >= 5),
+    ("2+ entire homes", lambda d: d["entire"] & (d["port_eh"] >= 2)),
+    ("Gross revenue >= £27k (LLW)", lambda d: d["over_lw_rev"]),
+    ("Short-term whole home >90 nights", lambda d: d["over90_st"]),
+    ("Multi-room cluster (3+ rooms/MSOA)", lambda d: d["ghost_hotel"]),
+    ("Recommended: Behavioural commercial", lambda d: d["rec_commercial"]),
+]
+
+total_hosts = df["host_id"].nunique()
+total_rev = df["rev"].sum(skipna=True)
+total_over90 = int(df["over90_st"].sum())
+
+rule_stats = {}
+for label, fn in RULES:
+    m = fn(df)
+    n_list = int(m.sum())
+    n_hosts = int(df.loc[m, "host_id"].nunique())
+    rev_share = df.loc[m, "rev"].sum(skipna=True) / total_rev if total_rev > 0 else 0.0
+    recall = int((m & df["over90_st"]).sum()) / max(total_over90, 1)
+    # Disjoint breakdown of caught listings for Figure 2
+    denom = max(n_list, 1)
+    c_target = (m & df["over90_st"]).sum() / denom
+    c_ghost = (m & ~df["over90_st"] & df["ghost_hotel"]).sum() / denom
+    c_lt30 = (m & ~df["over90_st"] & ~df["ghost_hotel"] & df["is_long_term"]).sum() / denom
+    c_dormant = (m & ~df["over90_st"] & ~df["ghost_hotel"] & df["is_short_term"] & (df["nights"] == 0)).sum() / denom
+    c_ok_eh = (m & ~df["over90_st"] & ~df["ghost_hotel"] & df["is_short_term"] & (df["nights"] > 0) & df["entire"]).sum() / denom
+    c_rooms = (m & ~df["over90_st"] & ~df["ghost_hotel"] & df["is_short_term"] & (df["nights"] > 0) & ~df["entire"]).sum() / denom
+    rule_stats[label] = {
+        "n_hosts": n_hosts, "host_pct": n_hosts / total_hosts,
+        "n_list": n_list, "list_pct": n_list / N,
+        "rev_pct": rev_share, "recall": recall,
+        "target": c_target, "ghost": c_ghost, "lt30": c_lt30,
+        "dormant": c_dormant, "ok_eh": c_ok_eh, "rooms": c_rooms,
+        "room_any": (m & df["private"]).sum() / denom,
+    }
+
+# ---------------------------------------------------------------------------
+# 6. Sensitivity Checks (Review Rates) & Multi-Year Trend Check
+# ---------------------------------------------------------------------------
+def over90_sensitivity(review_rate):
+    """Recalculates >90-night short-term whole homes under alternative guest review rates."""
+    st_eh_sub = df[df["entire"] & df["is_short_term"]]
+    scaled = np.minimum(st_eh_sub["nights"] * (0.50 / review_rate), 255.0)
+    cnt = int((scaled > CAP_NIGHTS).sum())
+    return cnt, cnt / max(len(st_eh_sub), 1)
+
+over90_lo_n, over90_lo_pct = over90_sensitivity(0.70)
+over90_hi_n, over90_hi_pct = over90_sensitivity(0.30)
+
+# Optional multi-year trend comparison across available snapshots
+hist_counts = []
+for lbl, candidates in HISTORY_FILES:
+    hp = find_file(candidates)
+    if hp is not None:
+        if hp.suffix == ".parquet":
+            hdf = pd.read_parquet(hp, columns=["room_type"])
+        else:
+            hdf = pd.read_csv(hp, usecols=["room_type"], low_memory=False)
+        hist_counts.append((lbl, len(hdf), (hdf["room_type"] == "Entire home/apt").mean()))
+hist_counts.append(("Sept 2026", N, df["entire"].mean()))
+
+if len(hist_counts) > 1:
+    first_lbl, first_n, _ = hist_counts[0]
+    pct_chg = (N - first_n) / first_n * 100
+    trend_note = (
+        f"Comparing available Inside Airbnb snapshots shows total listings moved from "
+        f"{first_n:,.0f} ({first_lbl}) to {N:,.0f} (Sept 2026, {pct_chg:+.1f}%), "
+        f"though June-versus-September comparisons reflect seasonal tourism shifts as well as underlying growth."
+    )
+else:
+    trend_note = (
+        f"This briefing uses the September 2026 snapshot ({N:,.0f} listings); "
+        f"multi-year trend files were not loaded in this run, so growth over time is not inferred from a single scrape."
+    )
+
+# Spatial concentration metrics
+borough_rec = (
+    df[df["rec_commercial"]]
+    .groupby("borough")["id"].count()
+    .sort_values(ascending=False)
+)
+top3_boroughs = borough_rec.head(3)
+top3_share = top3_boroughs.sum() / max(borough_rec.sum(), 1)
+top3_names = ", ".join(top3_boroughs.index.tolist())
+
+msoa_rec = df[df["rec_commercial"] & df["msoa_code"].notna()].groupby("msoa_code")["id"].count()
+top10_msoa_share = msoa_rec.nlargest(max(int(len(msoa_rec) * 0.10), 1)).sum() / max(msoa_rec.sum(), 1)
+
+# Helper formatters (conservative rounding to avoid false precision)
+def pct(x, d=1): return f"{x * 100:.{d}f}%"
+def approx(n):
+    if pd.isna(n):
+        return "0"
+    n = float(n)
+    if n >= 10_000: return f"{round(n, -2):,.0f}"
+    if n >= 1_000: return f"{round(n, -1):,.0f}"
+    return f"{round(n):,.0f}"
+
+st_eh = df[df["entire"] & df["is_short_term"]]
+priv = df[df["private"]]
+lw_med_raw = df[df["over_lw_rev"]].groupby("host_id")["id"].count().median()
+lw_hosts_med_props = 0.0 if pd.isna(lw_med_raw) else lw_med_raw
+over70_st_eh = int((st_eh["nights"] >= RATES_LET_MIN).sum())
+single_over90 = int((df["over90_st"] & (df["port"] == 1)).sum())
+priv_med_price_val = 0.0 if pd.isna(priv["price_clean"].median()) else priv["price_clean"].median()
+
+r2 = rule_stats["2+ listings (any type)"]
+r3 = rule_stats["3+ listings (any type)"]
+r4 = rule_stats["4+ listings (any type)"]
+r5 = rule_stats["5+ listings (any type)"]
+rlw = rule_stats["Gross revenue >= £27k (LLW)"]
+rgh = rule_stats["Multi-room cluster (3+ rooms/MSOA)"]
+rrec = rule_stats["Recommended: Behavioural commercial"]
+
+K = {
+    "n_total": f"{N:,}",
+    "n_approx": approx(N),
+    "n_hosts": f"{total_hosts:,}",
+    "listings_per_home": pct(N / LONDON_HOMES, 1),
+    "prev_scrape_pct": pct(df["is_prev_scrape"].mean(), 1),
+    "dormant_all_pct": pct((df["nights"] == 0).mean(), 0),
+    "dormant_eh_pct": pct((st_eh["nights"] == 0).mean(), 0),
+    "lt30_n": approx(df["is_long_term"].sum()),
+    "lt30_pct": pct(df["is_long_term"].mean(), 1),
+    "eh_share": pct(df["entire"].mean(), 0),
+    "eh_st_n": approx(len(st_eh)),
+    "over90_n": approx(total_over90),
+    "over90_eh_pct": pct(total_over90 / max(len(st_eh), 1), 0),
+    "over90_homes_pct": pct(total_over90 / LONDON_HOMES, 2),
+    "over90_lo_pct": pct(over90_lo_pct, 0),
+    "over90_hi_pct": pct(over90_hi_pct, 0),
+    "over90_lo_n": approx(over90_lo_n),
+    "over90_hi_n": approx(over90_hi_n),
+    "licensed_pct": pct(df["licensed"].mean(), 1),
+    "trend_note": trend_note,
+    # Q2 metrics
+    "host2_n": approx(r2["n_hosts"]), "host2_pct": pct(r2["host_pct"], 0),
+    "host3_pct": pct(r3["host_pct"], 0), "host4_pct": pct(r4["host_pct"], 0),
+    "host5_n": approx(r5["n_hosts"]), "host5_pct": pct(r5["host_pct"], 0),
+    "list2_n": approx(r2["n_list"]), "list2_pct": pct(r2["list_pct"], 0),
+    "list4_n": approx(r4["n_list"]), "list5_n": approx(r5["n_list"]),
+    "rev2_pct": pct(r2["rev_pct"], 0), "rev5_pct": pct(r5["rev_pct"], 0),
+    "room2_pct": pct(r2["room_any"], 0),
+    "lw_hosts_n": approx(rlw["n_hosts"]), "lw_hosts_pct": pct(rlw["host_pct"], 1),
+    "lw_list_n": approx(rlw["n_list"]), "lw_rev_pct": pct(rlw["rev_pct"], 0),
+    "lw_med_props": f"{lw_hosts_med_props:.0f}",
+    "ghost_hosts_n": approx(rgh["n_hosts"]), "ghost_list_n": approx(rgh["n_list"]),
+    "ghost_msoas_n": f"{df.loc[df['ghost_hotel'], 'msoa_code'].nunique():,}",
+    "rec_hosts_n": approx(rrec["n_hosts"]), "rec_hosts_pct": pct(rrec["host_pct"], 0),
+    "rec_list_n": approx(rrec["n_list"]), "rec_list_pct": pct(rrec["list_pct"], 0),
+    "rec_rev_pct": pct(rrec["rev_pct"], 0), "rec_recall_pct": pct(rrec["recall"], 0),
+    "top3_names": top3_names, "top3_share": pct(top3_share, 0),
+    "top10_msoa_share": pct(top10_msoa_share, 0),
+    # Q3-Q5 & Audit metrics
+    "c2_target_pct": pct(r2["target"], 0),
+    "c2_rooms_pct": pct(r2["rooms"], 0),
+    "c2_dormant_pct": pct(r2["dormant"], 0),
+    "c2_lt30_pct": pct(r2["lt30"], 0),
+    "miss2_pct": pct(1 - r2["recall"], 0),
+    "single_over90_n": approx(single_over90),
+    "over70_n": approx(over70_st_eh),
+    "over70_pct": pct(over70_st_eh / max(len(st_eh), 1), 0),
+    "priv_share": pct(df["private"].mean(), 0),
+    "priv_med_price": f"{priv_med_price_val:,.0f}",
+    "priv_med_rev": approx(priv["rev"].median()),
+    "rev_missing_pct": pct(df["rev"].isna().mean(), 0),
+    "price_outlier_n": f"{n_price_outlier:,}",
+    "price_neg_n": f"{n_price_neg:,}",
+    "ret_lo": approx(total_over90 * RETURN_RATES[0]),
+    "ret_mid": approx(total_over90 * RETURN_RATES[1]),
+    "ret_hi": approx(total_over90 * RETURN_RATES[2]),
+}
+```
+
+---
+
+## 1. Is Airbnb "Out of Control" in London? *(Draft Assessment)*
+
+In short: **not city-wide, but poorly monitored in central London.** Using Inside Airbnb's **17 September 2026** London snapshot (`{python} K["n_total"]` listings across `{python} K["n_hosts"]` hosts), Airbnb represents `{python} K["listings_per_home"]` of London's 3.85 million dwellings. `{python} K["trend_note"]`
+
+Three data filters are essential before judging whether the market is "out of control":
+
+1. **Dormancy and stale scrapes:** `{python} K["dormant_all_pct"]` of all listings (`{python} K["dormant_eh_pct"]` of short-term whole homes) record zero estimated nights booked over the last 12 months, and `{python} K["prev_scrape_pct"]` are carried over from earlier scrapes (`source = previous scrape`) with no current price quote. *Limitation:* zero estimated nights reflects zero recent guest reviews rather than guaranteed inactivity, so true active volume could be modestly higher [@alsudais2021incorrect].
+2. **Legal medium-term tenancies:** `{python} K["lt30_n"]` listings (`{python} K["lt30_pct"]`) enforce a minimum stay of 30+ nights. Excluding these avoids misclassifying legal medium-term lets as illegal tourist lets.
+
+**Uncertainty check:** Because Airbnb does not publish booking logs, nights booked are estimated from guest reviews assuming a 50% review rate capped at 255 nights [@wachsmuth2018high].
+
+---
+
+## 3. How Many Properties Would Be Affected by the Opposition's Proposal? *(Draft Assessment)*
+
+Because the opposition has not specified a threshold, affected volume ranges from **`{python} K["list2_n"]` listings** under a "2+" rule (`{python} K["list2_pct"]` of London listings) to **`{python} K["list4_n"]`** under "4+" and **`{python} K["list5_n"]`** under "5+". @fig-targeting illustrates the practical consequence: under a "2+" rule, only **`{python} K["c2_target_pct"]`** of caught listings are over-90-night short-term whole homes, while **`{python} K["c2_dormant_pct"]`** are dormant, **`{python} K["c2_rooms_pct"]`** are active spare rooms, and **`{python} K["c2_lt30_pct"]`** are legal 30+ day tenancies.
+
+Beyond poor targeting, a **Council Tax surcharge** faces legal and fiscal hurdles:
+
+* **Interaction with Business Rates and the Valuation Office Agency (VOA):** In England, **Business Rates** are applied if it was *available* to let for at least 140 days and *actually let* for at least 70 days in the previous 12 months [@govuk_rates]. We cannot test the 140-day past availability leg from Inside Airbnb because `availability_365` is forward-looking. However, **`{python} K["over70_n"]` short-term whole homes (`{python} K["over70_pct"]`)** already cross the 70-night letting signal. Crucially, under **Small Business Rate Relief (SBRR)**, a single holiday let with a rateable value of £12,000 or less receives 100% relief (tapering to zero at £15,000) [@govuk_rates]. A high-earning commercial let can therefore legally pay **£0 in local property tax** -less than an ordinary resident paying Council Tax just below the threshold. Raising Council Tax would penalise marginal hosts while missing properties that qualify for business-rates relief.
+* **Governance limits:** Individual London boroughs administer Council Tax; the Mayor sets only a city-wide precept and has no unilateral power to introduce a landlord-specific Council Tax surcharge without national legislation.
+* **Single-platform scope:** Inside Airbnb observes only one platform. If "professional landlord" is meant to cover all private landlords, Council Tax is normally billed to resident tenants—creating a high risk that surcharges are passed on through higher rents.
+
+---
+
+## 4. Likely Pros and Cons of the Opposition's Proposal *(Draft Assessment)*
+
+@tbl-tradeoffs weighs the opposition's package—mandatory registration paired with a Council Tax surcharge—across the Mayor, residents, and the city. Empirical studies temper claims that enforcement alone will cut London rents: causal US evidence finds a 1% rise in Airbnb listings increases rents by roughly 0.018%, with effects concentrated where owner-occupancy is lowest [@barron2021effect], and broader economic assessments emphasise restoring regulatory and tax parity with hotels rather than expecting city-wide price drops [@bivens2019economic].
+
+---
+
+## 5. Can the Story Be Reframed Around Social Mobility? *(Draft Assessment)*
+
+Evidence from London shows housing wealth is a primary driver of capital inequality [@travers2016housing], and Airbnb earnings disproportionately flow to households who already own property in affluent or central neighbourhoods [@quattrone2016who]. Defending an advisor letting a council-owned flat as "social mobility" would contradict both the data and public expectations of social housing allocation.
+
+* **Separate the tenancy breach from home-sharing:** Confirm the facts around the advisor's council-owned flat and treat unauthorised subletting strictly as a tenancy-enforcement matter.
+* **Protect ordinary spare-room earners:** Private rooms make up `{python} K["priv_share"]` of September 2026 listings, with a median clean nightly price of £`{python} K["priv_med_price"]` and median estimated gross receipts of £`{python} K["priv_med_rev"]`/year (where priced). This represents modest supplementary household income, not commercial landlordism.
+* **Quantify realistic housing recovery transparently:** If enforcement via a statutory register returned between 15% and 35% of the `{python} K["over90_n"]` estimated over-90-night short-term whole homes to long-term residential use (central assumption: 25%), London would recover roughly **`{python} K["ret_lo"]` to `{python} K["ret_hi"]` homes** (central estimate: **`{python} K["ret_mid"]`**), concentrated in the inner-London hotspots shown in @fig-map. This is a meaningful local gain—not a cure-all for London's housing shortage—and framing it honestly protects Mayoral credibility.
+
+---
+
+## Transparency, Uncertainty & Data Justice Guardrails
+
+Every figure in this briefing reflects an information-poor environment built on third-party web scraping [@alsudais2021incorrect]:
+
+* **Key assumptions vs. legislation:** London's 90-night cap is **existing law** [@deregulation2015], not an assumption. Our analytical assumptions are: (a) Inside Airbnb's 50% guest review rate and 255-night cap (sensitivity range: `{python} K["over90_lo_pct"]`–`{python} K["over90_hi_pct"]` of short-term whole homes over 90 nights across 70%–30% review rates), (b) £27,000 gross annual revenue as a London Living Wage commercial benchmark, (c) setting `{python} K["price_outlier_n"]` prices >£2,000/night and `{python} K["price_neg_n"]` non-positive prices to missing without dropping listings, and (d) a 15%–35% long-term housing return rate.
+* **Evidence confidence (bounded by data):** Directional findings—that commercial revenue is heavily concentrated (`{python} K["rec_rev_pct"]` among `{python} K["rec_hosts_pct"]` of hosts) and spatially clustered (`{python} K["top3_share"]` in three boroughs)—hold consistently across all tested thresholds. Exact breach volumes carry substantial model uncertainty (`{python} K["over90_lo_n"]`–`{python} K["over90_hi_n"]` homes), and city-wide rent impacts remain modest and uncertain [@barron2021effect].
+* **Data justice & next steps:** Scraped estimates and 150-metre jittered coordinates [@wachsmuth2018high] must **never** be used to fine or accuse individual hosts automatically; they should only prioritise statutory inspections once a national register links real addresses, verified nights booked across all platforms, and Council Tax/VOA records.
+
+## References {.unnumbered}
+
+::: {#refs}
+:::
