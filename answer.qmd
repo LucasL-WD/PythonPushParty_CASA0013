@@ -1,0 +1,111 @@
+---
+title: "Short-term lets in London"
+bibliography: Q4-references.bib
+csl: https://raw.githubusercontent.com/jreades/fsds/421dcb0885a5c74dd12fc2bcaeb303eb161facfb/assessments/harvard-cite-them-right.csl
+lang: en-GB
+jupyter: python3
+format:
+  html:
+    embed-resources: true
+  pdf:
+    documentclass: article
+execute:
+  echo: false
+  warning: false
+---
+
+```{python}
+#| label: london-data
+from pathlib import Path
+import pandas as pd
+import geopandas as gpd
+import matplotlib.pyplot as plt
+
+# Practical 6: use the local copy when available.
+file = Path("20260917-London-listings.csv.gz")
+url = "https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz"
+df = pd.read_csv(file if file.exists() else url, usecols=[
+    "id", "host_id", "room_type", "estimated_occupancy_l365d", "minimum_nights", "price", "neighbourhood_cleansed"
+])
+assert df["id"].is_unique and df[["host_id", "id"]].notna().all().all()
+
+# Practical 9: count listings per account, then join the counts to each listing.
+hosts = df.groupby("host_id").agg(listings=("id", "count")).reset_index()
+df = df.merge(hosts, on="host_id", how="left")
+# Listing-level coverage and estimated use in the September snapshot.
+screen = df["listings"] >= 2
+nights = df["estimated_occupancy_l365d"].fillna(0).clip(0, 255)
+intensive = (df["room_type"] == "Entire home/apt") & (df["minimum_nights"].fillna(1) < 30) & (nights > 90)
+coverage = {k: f"{(df['listings'] >= k).sum():,}" for k in (2, 4, 5)}
+target_share = f"{intensive[screen].mean():.0%}"
+whole_estimate = f"{round(intensive.sum(), -2):,}"
+private = df["room_type"] == "Private room"
+price = pd.to_numeric(df["price"].str.replace(r"[^0-9.-]", "", regex=True), errors="coerce")
+receipts = nights * price.where(price.between(0.01, 2000))
+room_income = f"{round(receipts[private].median(), -1):,.0f}"
+```
+
+## 1. Is Airbnb out of control in London?
+
+- In September 2026, London had 91,954 Airbnb listings across 51,348 host accounts. Some listings are rooms in the same home. Counting every listing as a home lost to renters would overstate the effect.
+- The data give boroughs grounds to investigate heavy use of whole homes. A review-based estimate puts around `{python} whole_estimate` short-term whole-home listings above 90 booked nights. The estimate changes with the assumed review rate, and actual bookings and planning permission need checking [@glaShortLets].
+- The clearest concern is intensive letting in particular neighbourhoods. One September snapshot cannot establish city-wide growth. In New York, commercial listings disappeared shortly before a platform data release. That case shows why comparing like-for-like snapshots matters when judging a trend [@coxSlee].
+
+## 2. How many professional landlords are there?
+
+- About 5,200 accounts meet the working definition, roughly 26% of the 20,000 active hosts in the analysis. Estimates range from about 2,300 to 8,300 as the test changes.
+- A host must show at least two of four signs: three or more active listings, a whole home with over 90 estimated booked nights, estimated gross annual receipts of at least roughly £30,100, or at least two listings close together (within 300 metres).
+- Within the whole-home booking measure, 253 or more estimated booked nights indicates especially intensive use. A resident renting two rooms and an agent managing two flats can look similar in a simple count. A London study singled out hosts with multiple entire homes to better identify commercial activity [@simcock]. Estimated bookings and blurred locations add uncertainty to our four-sign test [@iaMethods].
+
+## 3. How many properties would the proposal affect?
+
+- A two-listing rule flags `{python} coverage[2]` listings. Raising the threshold to four cuts that to `{python} coverage[4]`. A five-listing threshold covers `{python} coverage[5]`.
+- These totals indicate the number of adverts to check. London City Hall notes that several rooms in one home may have separate listings and that published coordinates are approximate [@glaStudy]. A register linking each advert to a verified address would let councils count dwellings once and check who is liable.
+
+## 4. What would registration and higher Council Tax change?
+
+The Mayor should back a register and ask boroughs to test whether a higher Council Tax charge would bring homes back into long-term use. Registration would give a council an address and someone to contact when neighbours report a problem. The case for a surcharge depends on which properties it reaches and how their owners respond.
+
+For the Mayor, the first question is how much work the proposal creates. A rule covering accounts with two or more listings flags `{python} coverage[2]` adverts. Only about `{python} target_share` of those adverts are for short-term whole homes estimated to have been let for over 90 nights. Some agents manage homes for several owners. Councils would have to match adverts to addresses, check tax records and hear appeals. A surcharge could help pay for local services, but any revenue estimate should deduct those costs and account for properties already assessed for business rates [@holidayRates].
+
+For residents, the clearest early benefit would be a quicker response to repeated noise or rubbish complaints, both reported in Westminster [@westminsterShortLets]. Renters might gain if owners switch to long tenancies. A US study found that a 1% rise in Airbnb listings raised rents by 0.018% in areas with the median rate of owner-occupation [@barronHousing]. That finding gives a reason to track local rents. Predicting a London rent cut would also require evidence about how owners here would respond. Some may sell or pass the charge to guests. A resident who lets two rooms in their own home should be able to show the council how the property is used before receiving a higher bill.
+
+For London, the housing gains and the costs to visitors could fall in different places [@shabrinaLondon]. The map shows where the rule covers a large share of advertised whole homes. Boroughs also need local dwelling counts to judge housing pressure. Where visitor beds are scarce, higher prices could reduce choice for families and trade for nearby shops. Before extending a surcharge, the Mayor should publish how many homes returned to long-term use, how many complaints were resolved and how much boroughs spent per case. That would let residents judge what the policy bought them.
+
+```{python}
+#| label: fig-borough-coverage
+#| out-width: 100%
+#| fig-pos: H
+#| fig-cap: "London, September 2026. Darker blue shows boroughs where a larger share of entire-home listings came from hosts with two or more London listings. Source: Inside Airbnb and FSDS borough boundaries."
+# Practical 9: groupby().agg(), reset_index(), merge(), then plot(column=...).
+homes = df[df["room_type"] == "Entire home/apt"].copy()
+homes["covered"] = homes["listings"] >= 2
+summary = homes.groupby("neighbourhood_cleansed").agg(
+    whole_homes=("id", "count"), covered_homes=("covered", "sum")
+).reset_index()
+summary["share"] = 100 * summary["covered_homes"] / summary["whole_homes"]
+
+boundary = Path("Boroughs.gpkg")
+boundary_url = "https://raw.githubusercontent.com/jreades/fsds/421dcb0885a5c74dd12fc2bcaeb303eb161facfb/data/src/Boroughs.gpkg"
+boros = gpd.read_file(boundary if boundary.exists() else boundary_url)
+assert boros.crs is not None and boros.crs.to_epsg() == 27700
+assert boros.geometry.notna().all() and not boros.geometry.is_empty.any()
+boros = boros.merge(summary, left_on="NAME", right_on="neighbourhood_cleansed", how="left")
+assert len(boros) == 33 and boros["share"].notna().all()
+# Practical 7: colour by value and give the legend a unit.
+ax = boros.plot(column="share", cmap="Blues", legend=True, figsize=(10, 8),
+                edgecolor="white", linewidth=0.5,
+                legend_kwds={"label": "Share of whole-home listings (%)"})
+ax.set_title("Entire-home listings linked to multi-listing hosts", loc="center", fontsize=16, pad=12)
+ax.set_axis_off()
+plt.show()
+```
+
+## 5. Can this become a story about housing opportunity?
+
+- Protect residents who earn extra money from a spare room. Private rooms make up about a third of listings. Among rooms with a listed price, estimated median annual receipts were about £`{python} room_income` before costs.
+- London researchers matched listings to neighbourhood census data and found that the areas benefiting from Airbnb changed over time [@quattrone]. To assess social mobility, the Mayor would need household-level evidence of who earns that income, what costs they face and whether their housing security improves.
+- Keep the allegation about the adviser's council home separate. Check the tenancy terms and establish who occupied the property.
+- Measure housing gains directly. If a quarter of the roughly `{python} whole_estimate` whole homes identified above returned to long-term use, that would mean about 3,100 homes. This is an example of what a policy might achieve. Boroughs should report actual returns before claiming success.
+
+## References
