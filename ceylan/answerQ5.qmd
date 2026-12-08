@@ -1,0 +1,271 @@
+---
+title: "Q5 draft: reframing the story"
+format:
+  pdf:
+    documentclass: article
+    geometry: [margin=2cm]
+    fontsize: 10pt
+    fig-pos: "H"
+bibliography: q5-references.bib
+lang: en-GB
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+---
+
+```{python}
+#| label: q5-data
+#| include: false
+import os
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+# QUESTION 5: can the story be reframed as one about opportunity?
+# Uses the SAME filters as Tom's Q2 (q2_section.qmd) so the numbers agree:
+# drop 30+ night minimum stays, listings only found in an earlier scrape,
+# hotel rooms, and listings with no estimated bookings in the last year.
+
+# ---- 1. Find the file (same file and folders as Q2) -----------------------
+Q5_FILENAME = "20260917-London-listings.csv.gz"
+def q5_find(name):
+    """Look for the data in this folder and every folder above it; stop loudly if missing."""
+    here = Path.cwd().resolve()
+    for d in [here, *here.parents]:
+        for sub in ["data", "tom/data", "PythonPushParty_CASA0013/tom/data"]:
+            if (d / sub / name).exists():
+                return d / sub / name
+    raise FileNotFoundError(f"Can't find {name}. Python is running in {here}")
+
+Q5_FILE = q5_find(Q5_FILENAME)
+print("Using:", Q5_FILE)
+
+# ---- 2. Assumptions ----------------------------------------------------------
+Q5_CAP_NIGHTS = 90          # London's legal limit on whole-home short lets (Deregulation Act 2015)
+Q5_RENT_A_ROOM = 7_500      # HMRC Rent a Room tax-free limit, £ a year
+Q5_PRICE_CAP = 2_000.0      # nightly prices above this left out of income figures (as Q2)
+Q5_SCALE_MIN = 3            # "scale" sign from Q2: 3+ active listings
+Q5_RETURN = (0.15, 0.25, 0.35)   # share of over-90-night homes returning to long-term use (as Q4)
+Q5_INNER = {"Camden", "City of London", "Hackney", "Hammersmith and Fulham", "Haringey",
+            "Islington", "Kensington and Chelsea", "Lambeth", "Lewisham", "Newham",
+            "Southwark", "Tower Hamlets", "Wandsworth", "Westminster"}   # ONS Inner London
+
+# ---- 3. Load, tidy and keep active short-term listings ----------------------
+q5_cols = ["id", "host_id", "room_type", "price", "minimum_nights",
+           "estimated_occupancy_l365d", "source", "neighbourhood_cleansed",
+           "host_total_listings_count", "calculated_host_listings_count",
+           "host_location", "property_type", "name", "description", "host_about"]
+q5 = pd.read_csv(Q5_FILE, usecols=lambda c: c in q5_cols, low_memory=False)
+q5["price"] = pd.to_numeric(q5["price"].astype(str).str.replace(r"[£$,\s]", "", regex=True),
+                            errors="coerce")
+q5["nights"] = pd.to_numeric(q5["estimated_occupancy_l365d"], errors="coerce").clip(0, 255)
+q5_stale = q5["source"].astype(str).str.lower().eq("previous scrape")
+q5_active = (~(q5["minimum_nights"] >= 30) & ~q5_stale & q5["room_type"].ne("Hotel room")
+             & (q5["nights"] > 0) & q5["host_id"].notna())
+A = q5[q5_active].copy()
+A["rev"] = A["nights"] * A["price"].where(A["price"].between(0.01, Q5_PRICE_CAP))
+A["room"] = A["room_type"].isin(["Private room", "Shared room"])
+A["whole"] = A["room_type"].eq("Entire home/apt")
+A["n_host"] = A.groupby("host_id")["id"].transform("count")
+A["outer"] = ~A["neighbourhood_cleansed"].isin(Q5_INNER)
+
+# ---- 4. Is a one-room host likely to live there? ---------------------------
+# The data never says whether the host lives in the property, so we use evidence
+# against it. A one-room host counts as a LIKELY RESIDENT host unless:
+#   - they have other London listings (dormant, long-let or older scrape), or
+#   - the property is a hotel, B&B, hostel, guesthouse or serviced flat, or
+#   - their profile says they live outside the UK, or
+#   - the listing uses property-manager or landlord wording.
+# Sensitivity checks: LOOSE = every one-room host;
+#                     STRICT = likely resident AND the text says the host lives there.
+q5_text = (A["name"].fillna("") + " " + A["description"].fillna("") + " "
+           + A["host_about"].fillna("")).str.lower()
+Q5_LIVES = (r"\b(?:i live|we live|i also live|live here|living here|my home|our home|my flat|"
+            r"our flat|my house|our house|my apartment|our apartment|family home|with me\b|"
+            r"with us\b|share with me|my partner|my husband|my wife|my family|my cat|my dog|"
+            r"our cat|our dog|host lives|lodger)")
+Q5_MANAGED = (r"\b(?:no host on site|host does not live|landlord|property manag|"
+              r"management company|we manage|professionally managed|co-?host)")
+q5_loc = A["host_location"].fillna("")
+A["not_resident"] = (
+    (A["host_total_listings_count"].fillna(1) > 1)
+    | (A["calculated_host_listings_count"].fillna(1) > 1)
+    | A["property_type"].str.contains("hostel|serviced|guesthouse|guest suite|bed and breakfast|"
+                                      "boutique|aparthotel|hotel", case=False, na=False)
+    | (q5_loc.ne("") & ~q5_loc.str.contains("London|England|United Kingdom|UK", case=False))
+    | q5_text.str.contains(Q5_MANAGED))
+A["says_lives"] = q5_text.str.contains(Q5_LIVES)
+
+# ---- 5. One row per host, sorted into six types ----------------------------
+H = A.groupby("host_id").agg(n=("id", "count"), rev=("rev", lambda s: s.sum(min_count=1)),
+                             room=("room", "first"), whole=("whole", "first"),
+                             nights=("nights", "first"), not_res=("not_resident", "first"),
+                             says=("says_lives", "first"), outer=("outer", "first"))
+Q5_RES = "One room, likely resident"
+Q5_ORDER = [Q5_RES, "One room, other", f"One whole home, ≤{Q5_CAP_NIGHTS} nights",
+            f"One whole home, >{Q5_CAP_NIGHTS} nights", "Two listings",
+            f"{Q5_SCALE_MIN}+ listings"]
+one = H["n"] == 1
+H["type"] = np.select(
+    [one & H["room"] & ~H["not_res"], one & H["room"],
+     one & H["whole"] & (H["nights"] <= Q5_CAP_NIGHTS),
+     one & H["whole"] & (H["nights"] > Q5_CAP_NIGHTS), H["n"] >= Q5_SCALE_MIN],
+    Q5_ORDER[:4] + [Q5_ORDER[5]], default="Two listings")
+
+sharers = H[H["type"].eq(Q5_RES)]
+loose = H[one & H["room"]]
+strict = sharers[sharers["says"]]
+q5_tot_rev = H["rev"].sum()
+q5_over90 = int((A["whole"] & (A["nights"] > Q5_CAP_NIGHTS)).sum())
+q5_big = H["n"] >= Q5_SCALE_MIN
+
+# ---- 6. Numbers quoted in the text ----------------------------------------
+def q5_n(x):  # estimates to 2 significant figures, as in Q2
+    x = float(x)
+    return f"{float(f'{x:.2g}'):,.0f}" if x >= 100 else f"{x:,.0f}"
+def q5_pct(x): return f"{x * 100:.0f}%"
+q5_meds = [g["rev"].median() for g in (loose, sharers, strict)]
+
+K5 = {
+    "hosts": q5_n(len(H)),
+    "big_pct": q5_pct(q5_big.mean()),
+    "big_inc": q5_pct(H.loc[q5_big, "rev"].sum() / q5_tot_rev),
+    "big_med": "£" + q5_n(H.loc[q5_big, "rev"].median()),
+    "sharer_n": q5_n(len(sharers)),
+    "sharer_pct": q5_pct(len(sharers) / len(H)),
+    "sharer_med": "£" + q5_n(sharers["rev"].median()),
+    "sharer_under": q5_pct((sharers["rev"].dropna() <= Q5_RENT_A_ROOM).mean()),
+    "sharer_inc": q5_pct(sharers["rev"].sum() / q5_tot_rev),
+    "loose_n": q5_n(len(loose)),
+    "strict_n": q5_n(len(strict)),
+    "med_lo": "£" + q5_n(min(q5_meds)),
+    "med_hi": "£" + q5_n(max(q5_meds)),
+    "outer_res": q5_pct(sharers["outer"].mean()),
+    "outer_whole": q5_pct(A.loc[A["whole"], "outer"].mean()),
+    "over90": q5_n(q5_over90),
+    "ret_lo": q5_n(q5_over90 * Q5_RETURN[0]),
+    "ret_hi": q5_n(q5_over90 * Q5_RETURN[2]),
+}
+assert all(str(v).strip() for v in K5.values()), "an inline value is empty"
+
+# ---- 7. Data for the figure: share of hosts vs share of income -----------
+Q5_FIG = H.groupby("type").agg(hosts=("rev", "size"), income=("rev", "sum"),
+                               median=("rev", "median")).reindex(Q5_ORDER)
+Q5_FIG["host_share"] = Q5_FIG["hosts"] / Q5_FIG["hosts"].sum()
+Q5_FIG["income_share"] = Q5_FIG["income"] / Q5_FIG["income"].sum()
+```
+
+```{python}
+#| label: q5-spatial
+#| include: false
+import geopandas as gpd
+
+# ---- 8. Where are the different hosts? -------------------------------------
+# Boundaries: the module's own files (same commit as Q1). Deprivation: official
+# English Indices of Deprivation 2019 (2011 LSOAs), mirrored by mySociety.
+# NOTE: IoD2025 (2021 LSOAs) is newer; swap it in if you can download it.
+Q5_BORO_URL = ("https://raw.githubusercontent.com/jreades/fsds/"
+               "421dcb0885a5c74dd12fc2bcaeb303eb161facfb/data/src/Boroughs.gpkg")
+Q5_LSOA_URL = ("https://raw.githubusercontent.com/jreades/fsds/"
+               "421dcb0885a5c74dd12fc2bcaeb303eb161facfb/data/src/LSOAs.gpkg")
+Q5_IMD_URL = ("https://raw.githubusercontent.com/mysociety/composite_uk_imd/"
+              "af4866b06fe603b65beced39ec120b5217b1b754/data/raw/country_indexes/"
+              "eimd2019/File_5_-_IoD2019_Scores.csv")
+
+q5_pts = (pd.read_csv(Q5_FILE, usecols=["id", "latitude", "longitude"])
+          .merge(A[["id", "host_id", "rev", "neighbourhood_cleansed"]], on="id"))
+q5_pts["htype"] = q5_pts["host_id"].map(H["type"])
+q5_pts = gpd.GeoDataFrame(q5_pts, crs=4326,
+                          geometry=gpd.points_from_xy(q5_pts["longitude"], q5_pts["latitude"])
+                          ).to_crs(27700)
+
+# Deprivation: rank London's LSOAs into fifths by IMD score (5 = most deprived)
+q5_imd = pd.read_csv(Q5_IMD_URL, encoding="utf-8-sig").rename(columns={
+    "LSOA code (2011)": "lsoa11cd", "Index of Multiple Deprivation (IMD) Score": "imd"})
+q5_lsoa = gpd.read_file(Q5_LSOA_URL)[["lsoa11cd", "geometry"]].merge(
+    q5_imd[["lsoa11cd", "imd"]], on="lsoa11cd")
+q5_lsoa = q5_lsoa[q5_lsoa.intersects((q5_pts.union_all() if hasattr(q5_pts, 'union_all') else q5_pts.unary_union).convex_hull)].copy()
+q5_lsoa["imd_q"] = pd.qcut(q5_lsoa["imd"], 5, labels=False) + 1
+q5_pts = gpd.sjoin(q5_pts, q5_lsoa[["imd_q", "geometry"]], how="left", predicate="within")
+q5_dep = q5_pts["imd_q"].ge(4).groupby(q5_pts["htype"]).mean()
+
+# Borough shares: listings run by hosts with 3+ listings
+q5_boro = gpd.read_file(Q5_BORO_URL)
+q5_b = (q5_pts.assign(big=q5_pts["htype"].eq(f"{Q5_SCALE_MIN}+ listings"))
+        .groupby("neighbourhood_cleansed")["big"].mean())
+q5_boro["big_share"] = q5_boro["NAME"].map(q5_b)
+q5_outer_med = q5_b[~q5_b.index.isin(Q5_INNER)].median()
+
+K5.update({
+    "res_dep": q5_pct(q5_dep[Q5_RES]),
+    "big_dep": q5_pct(q5_dep[f"{Q5_SCALE_MIN}+ listings"]),
+    "wm_big": q5_pct(q5_b["Westminster"]),
+    "kc_big": q5_pct(q5_b["Kensington and Chelsea"]),
+    "outer_big": q5_pct(q5_outer_med),
+})
+assert q5_boro["big_share"].notna().all(), "a borough name did not match"
+```
+
+## 5. Can the story be reframed as one about opportunity?
+
+**Yes, but as a story about housing opportunity and household income, not social mobility.** Of the `{python} K5["hosts"]` hosts with an active listing, about `{python} K5["sharer_n"]` (`{python} K5["sharer_pct"]`) are likely resident hosts: they let one room, have no other London listings and show no sign of running a business. Their median estimated income is `{python} K5["sharer_med"]` a year before costs, and `{python} K5["sharer_under"]` earn less than £7,500, the tax-free limit of HMRC's Rent a Room Scheme [@rentaroom2026]. The data cannot confirm that hosts live there, so we tested the definition. Counting only listings that say the host lives there gives `{python} K5["strict_n"]` hosts, and counting every one-room host gives `{python} K5["loose_n"]`, but median income stays between `{python} K5["med_lo"]` and `{python} K5["med_hi"]`. For these households Airbnb helps with London's housing costs; it is not a business.
+
+The money and the geography tell a different story. Likely resident hosts earn `{python} K5["sharer_inc"]` of estimated income, while the `{python} K5["big_pct"]` of hosts with three or more listings take `{python} K5["big_inc"]`, a median of `{python} K5["big_med"]` each (@fig-q5). These operators run `{python} K5["wm_big"]` of active listings in Westminster and `{python} K5["kc_big"]` in Kensington and Chelsea, against a median of `{python} K5["outer_big"]` in outer boroughs. The Mayor should not claim that Airbnb drives social mobility. Resident hosts are barely more likely than operators to be in deprived neighbourhoods (`{python} K5["res_dep"]` against `{python} K5["big_dep"]` in London's most deprived 40% of areas), and our data cannot show whether hosts own or rent or what else they earn.
+
+The housing opportunity is real. About `{python} K5["over90"]` whole homes appear to be let for more than 90 nights. If registration and enforcement returned 15–35% of them to long-term renting, London would regain roughly `{python} K5["ret_lo"]`–`{python} K5["ret_hi"]` homes. The adviser's council flat fits the same message: subletting a council home without permission is a criminal offence [@poshfa2013], and under a July 2026 agreement councils can check social housing records against Airbnb listings [@cabinetoffice2026]. It is a case for enforcement, not something to defend.
+
+**Suggested line:** *"We will protect Londoners who share their homes and act against those who run them as hotels."* The Mayor could back a register that exempts resident hosts earning under the Rent a Room limit, with enforcement starting in the central boroughs.
+
+```{python}
+#| label: fig-q5
+#| fig-cap: "Who earns from Airbnb, and where. (a) Share of active hosts and of estimated gross income by type of host; median income per host on the right. 'Likely resident': one room, no other London listings, not a commercial property type. (b) Share of each borough's active listings run by hosts with three or more listings. September 2026. Source: Inside Airbnb; boundaries from the module repository. Income estimated from reviews (assumes half of guests leave one) and nightly price."
+#| fig-height: 7.6
+from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.patches import Patch
+Q5_GREY, Q5_BLUE, Q5_INK, Q5_INK2 = "#b5b5b5", "#257de0", "#191919", "#666666"
+fig, (ax, axm) = plt.subplots(2, 1, figsize=(6.4, 7.6), gridspec_kw={"height_ratios": [1, 1.35]})
+
+# (a) share of hosts vs share of income
+y = np.arange(len(Q5_FIG))[::-1] * 1.0
+h = 0.36
+ax.barh(y + h / 2, Q5_FIG["host_share"] * 100, height=h - 0.04, color=Q5_GREY, label="Share of hosts")
+ax.barh(y - h / 2, Q5_FIG["income_share"] * 100, height=h - 0.04, color=Q5_BLUE, label="Share of income")
+for yi, (_, r) in zip(y, Q5_FIG.iterrows()):
+    ax.text(r["host_share"] * 100 + 0.8, yi + h / 2, f"{r['host_share']:.0%}", va="center", fontsize=7.5, color=Q5_INK2)
+    ax.text(r["income_share"] * 100 + 0.8, yi - h / 2, f"{r['income_share']:.0%}", va="center", fontsize=7.5, color=Q5_INK)
+    ax.text(1.02, yi, f"£{q5_n(r['median'])}", transform=ax.get_yaxis_transform(),
+            va="center", ha="left", fontsize=8, color=Q5_INK)
+ax.text(1.02, y[0] + 0.75, "Median\nper host", transform=ax.get_yaxis_transform(),
+        ha="left", va="bottom", fontsize=7, color=Q5_INK2)
+ax.set_yticks(y); ax.set_yticklabels(Q5_FIG.index, fontsize=8, color=Q5_INK)
+ax.set_xlim(0, 70)
+ax.set_xticks([0, 20, 40, 60]); ax.set_xticklabels(["0%", "20%", "40%", "60%"], fontsize=7.5, color=Q5_INK2)
+ax.xaxis.grid(True, color="#e6e6e6", linewidth=0.6); ax.set_axisbelow(True)
+for sp in ("top", "right", "left"): ax.spines[sp].set_visible(False)
+ax.spines["bottom"].set_color("#cccccc"); ax.tick_params(axis="y", length=0)
+ax.legend(loc="upper right", frameon=False, fontsize=7.5)
+ax.set_title("a. Who earns the money", loc="left", fontsize=9, color=Q5_INK, fontweight="bold")
+
+# (b) borough map: share of listings run by hosts with 3+ listings
+bins = [0, 0.30, 0.40, 0.50, 0.60, 1.0]
+ramp = ["#d4e6fa", "#a3c9f2", "#6aa6e8", "#257de0", "#174f8f"]
+cmap, norm = ListedColormap(ramp), BoundaryNorm(bins, len(ramp))
+q5_boro.plot(column="big_share", cmap=cmap, norm=norm, edgecolor="white", linewidth=0.6, ax=axm)
+for name in ["Westminster", "Barking and Dagenham", "Richmond upon Thames", "Lewisham"]:
+    row = q5_boro[q5_boro["NAME"].eq(name)].iloc[0]
+    pt = row.geometry.representative_point()
+    dark = row["big_share"] >= 0.5
+    axm.annotate(f"{row['big_share']:.0%}", (pt.x, pt.y), ha="center", va="center", fontsize=7,
+                 color="white" if dark else Q5_INK, fontweight="bold")
+labels = ["under 30%", "30–40%", "40–50%", "50–60%", "60% or more"]
+axm.legend(handles=[Patch(color=c, label=l) for c, l in zip(ramp, labels)], loc="lower left",
+           bbox_to_anchor=(0.97, 0.02), frameon=False, fontsize=7, title="Listings run by\nhosts with 3+ listings",
+           title_fontsize=7, alignment="left")
+axm.set_axis_off()
+axm.set_title("b. Where large operators dominate", loc="left", fontsize=9, color=Q5_INK, fontweight="bold")
+plt.tight_layout(); plt.show()
+```
+
+## References {.unnumbered}
