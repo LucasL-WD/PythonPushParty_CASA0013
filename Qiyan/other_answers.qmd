@@ -1,0 +1,115 @@
+---
+title: "Short-term lets in London"
+subtitle: "Discussion notes for Questions 1, 2, 4 and 5"
+format: pdf
+jupyter: python3
+execute:
+  echo: false
+---
+
+```{python}
+#| label: other-answers-setup
+#| include: false
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from pyproj import Transformer
+from scipy.spatial import cKDTree
+
+# Use the course snapshot, preferring an existing local copy.
+filename = "20260917-London-listings.csv"
+data_dir = Path(os.environ.get("AIRBNB_DATA_DIR", "data"))
+local_files = (
+    folder / name
+    for folder in (data_dir, data_dir / "raw", Path("."))
+    for name in (filename + ".gz", filename)
+)
+Q2_FILE = next((path for path in local_files if path.is_file()),
+               f"https://orca.casa.ucl.ac.uk/~jreades/data/{filename}.gz")
+q2_raw = pd.read_csv(Q2_FILE, usecols=[
+    "id", "host_id", "source", "room_type", "neighbourhood_cleansed", "minimum_nights", "price",
+    "estimated_occupancy_l365d", "latitude", "longitude",
+], low_memory=False)
+
+# Reproduce the group's active-listing sample and host indicators.
+nights = pd.to_numeric(q2_raw["estimated_occupancy_l365d"], errors="coerce").clip(upper=255)
+min_stay = pd.to_numeric(q2_raw["minimum_nights"], errors="coerce")
+q2_raw["host_id"] = pd.to_numeric(q2_raw["host_id"], errors="coerce")
+active = (
+    q2_raw["host_id"].notna() & nights.gt(0) & ~min_stay.ge(30)
+    & q2_raw["room_type"].ne("Hotel room")
+    & q2_raw["source"].str.lower().ne("previous scrape")
+)
+q2_C = q2_raw.loc[active, ["host_id"]].copy()
+q2_C["whole"] = q2_raw.loc[active, "room_type"].eq("Entire home/apt")
+q2_C["over90"] = q2_C["whole"] & nights.loc[active].gt(90)
+price = pd.to_numeric(q2_raw.loc[active, "price"].astype(str)
+                      .str.replace(r"[£$,\s]", "", regex=True), errors="coerce")
+q2_C["revenue"] = nights.loc[active] * price.where(price.between(0.01, 2000))
+
+# Project to metres, then look for a pair within 300 m under the same host.
+coords = q2_raw.loc[active, ["longitude", "latitude"]].apply(pd.to_numeric, errors="coerce")
+project = Transformer.from_crs(4326, 27700, always_xy=True)
+coords["x"], coords["y"] = project.transform(coords["longitude"], coords["latitude"])
+coords = coords.loc[np.isfinite(coords[["x", "y"]]).all(axis=1)]
+close_hosts = set()
+for host_id, group in coords.groupby(q2_C["host_id"]):
+    if len(group) >= 2:
+        distances, _ = cKDTree(group[["x", "y"]]).query(group[["x", "y"]], k=2)
+        if distances[:, 1].min() <= 300:
+            close_hosts.add(host_id)
+
+hosts = q2_C.groupby("host_id")
+q2_H = pd.DataFrame({
+    "scale": hosts.size().ge(3),
+    "whole_over90": hosts["over90"].any(),
+    "income": hosts["revenue"].sum(min_count=1).ge(15.45 * 37.5 * 52),
+})
+q2_H["nearby"] = q2_H.index.isin(close_hosts)
+q2_H["signs"] = q2_H.sum(axis=1)
+```
+
+```{python}
+#| label: other-answers-counts
+#| include: false
+
+room_type = q2_raw["room_type"]
+whole_homes = q2_raw.loc[room_type.eq("Entire home/apt")]
+central_boroughs = ["Westminster", "Kensington and Chelsea", "Camden"]
+central_whole_home_count = whole_homes.loc[
+    whole_homes["neighbourhood_cleansed"].isin(central_boroughs), "id"
+].nunique()
+central_whole_home_share = central_whole_home_count / whole_homes["id"].nunique()
+
+professional_accounts = q2_H.index[q2_H["signs"].ge(2)]
+professional_account_count = len(professional_accounts)
+professional_account_share = professional_account_count / len(q2_H)
+covered_listings = q2_raw["host_id"].isin(professional_accounts) & room_type.isin(
+    ["Entire home/apt", "Private room", "Shared room"]
+)
+registration_listing_count = q2_raw.loc[covered_listings, "id"].nunique()
+
+private_room_count = q2_raw.loc[room_type.eq("Private room"), "id"].nunique()
+private_room_share = private_room_count / q2_raw["id"].nunique()
+```
+
+## 1. Is Airbnb “out of control” in London?
+
+Westminster, Kensington and Chelsea, and Camden accounted for about `{python} f"{central_whole_home_share:.0%}"` of London's whole-home Airbnb listings in September 2026. That concentration makes these boroughs a starting point for investigating pressure on local housing. A single snapshot gives little evidence about whether the problem is getting worse across London.
+
+## 2. How many professional landlords are there?
+
+**`{python} f"{professional_account_count:,}"` host accounts** met at least two of our four indicators, about `{python} f"{professional_account_share:.0%}"` of active accounts. A host running one busy flat can qualify through bookings and revenue. Some accounts may be run by agencies managing properties for several owners, so the figure is an estimate at account level.
+
+## 4. What are the likely pros and cons of the proposal?
+
+Registration would give the Mayor a concrete response and help boroughs follow up on residents' complaints. Under the group's definition, councils could have **`{python} f"{registration_listing_count:,}"` listings** to check. Higher Council Tax might encourage some owners to switch to long-term letting, but checking eligibility and enforcing the rules would take staff time.
+
+## 5. Can the story be reframed around social mobility or housing opportunity?
+
+Protecting access to housing gives the Mayor a credible way to respond. The council should check how the adviser's council-owned home was used. Private rooms make up about `{python} f"{private_room_share:.0%}"` of listings, and occasional room letting can top up household income. A practical measure of housing gains is how many homes return to long-term letting.
+
+Data source: [Inside Airbnb London listings, September 2026](https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz).
