@@ -1,0 +1,97 @@
+---
+title: "4. What are the likely pros and cons of the opposition's proposal (for the Mayor, for residents, and for the city)?"
+bibliography: Q4-references.bib
+csl: https://raw.githubusercontent.com/jreades/fsds/421dcb0885a5c74dd12fc2bcaeb303eb161facfb/assessments/harvard-cite-them-right.csl
+lang: en-GB
+jupyter: python3
+format:
+  html:
+    embed-resources: true
+  pdf:
+    documentclass: article
+    include-in-header:
+      text: |
+        \usepackage{caption}
+        \captionsetup[figure]{labelsep=period}
+execute:
+  echo: false
+  warning: false
+---
+
+```{python}
+#| label: london-data
+from pathlib import Path
+import pandas as pd
+import geopandas as gpd
+import matplotlib.pyplot as plt
+
+file = Path("20260917-London-listings.csv.gz")
+url = "https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz"
+df = pd.read_csv(file if file.exists() else url, usecols=[
+    "id", "host_id", "room_type", "estimated_occupancy_l365d", "minimum_nights", "neighbourhood_cleansed"
+])
+assert df["id"].is_unique and df[["host_id", "id"]].notna().all().all()
+
+hosts = df.groupby("host_id").agg(listings=("id", "count")).reset_index()
+df = df.merge(hosts, on="host_id", how="left")
+westminster_homes = df[
+    df["neighbourhood_cleansed"].eq("Westminster")
+    & df["room_type"].eq("Entire home/apt")
+    & df["listings"].ge(2)
+]
+priority = (
+    westminster_homes["minimum_nights"].fillna(1).lt(30)
+    & westminster_homes["estimated_occupancy_l365d"].fillna(0).gt(90)
+)
+minutes_per_check = 15
+hours_per_day = 7.5
+all_checks = len(westminster_homes)
+priority_checks = int(priority.sum())
+all_days = round(all_checks * minutes_per_check / (60 * hours_per_day))
+priority_days = round(priority_checks * minutes_per_check / (60 * hours_per_day))
+```
+
+**For the Mayor,** a register could rebuild trust by showing voters that the same rules apply to the Mayor’s advisers as to other hosts. If the borough received a report that an adviser was letting a council-owned home, it could check the registered address against its tenancy records. The same checks could also put the Mayor's own team under scrutiny, so the Mayor would need to support them openly. However, the proposed Council Tax increase could weaken that trust if councils relied on listing counts alone to decide who should pay. One agent may advertise homes for several owners. Voters could reasonably question a tax bill based on the agent’s listing count.
+
+**For residents,** registration could make it easier to get help when a short let causes problems. For example, Westminster City Council received complaints from residents about noise and other disruption linked to short lets [@wccMonitor1819, p. 38]. Once registration starts, staff could use the address in a complaint to contact the host sooner and follow up if the problem continued. The burden falls differently on someone who lets two spare rooms to pay the bills. They may have to share personal details to prove that both adverts refer to one home. Renters could gain more choice if a higher tax persuaded owners to offer long leases. Owners have other options too: they could sell or keep offering short stays at a higher nightly price.
+
+**For the city,** higher Council Tax could help pay for local services. At the same time, boroughs would need to set aside some of that revenue to check properties and handle appeals. @fig-borough-coverage compares the share of whole-home adverts posted by multi-listing accounts across London boroughs. The two labelled areas show why councils also need the counts when planning checks. The shares were similar in the City of London (83%) and Westminster (78%), yet Westminster had 6,890 such adverts compared with 443 in the City. At the same cost per check, Westminster would need about 16 times the staff time and budget for initial checks. Assuming `{python} minutes_per_check` minutes per initial check and `{python} hours_per_day` hours per working day, checking all `{python} f"{all_checks:,}"` adverts would take about `{python} all_days` staff-days. Starting with the `{python} f"{priority_checks:,}"` whole-home adverts with a minimum stay under 30 nights and estimated to have been occupied for more than 90 nights in the past year would take about `{python} priority_days`. This saves staff time, but adverts may be missed if their estimated booked nights fall below the threshold even though actual bookings exceeded it. Both estimates exclude appeals and checks on business rates [@holidayRates].
+
+**Based on these reasons, we recommend registration and would defer the proposed Council Tax increase.** Boroughs can test the benefit of registration by tracking how long complaints take to resolve. To judge the tax, they need to know what happens to former short lets. The case for a surcharge would be stronger if, over the same period, the share of former short lets gaining long-term tenants rose more in boroughs that raised the tax than in similar boroughs that kept it unchanged.
+
+```{python}
+#| label: fig-borough-coverage
+#| out-width: 100%
+#| fig-pos: H
+#| fig-cap: "Whole homes listed by multi-listing hosts (%). Darker blue means a larger share of the borough's whole-home adverts came from accounts with two or more London listings of any room type. Source: Inside Airbnb, September 2026."
+homes = df[df["room_type"] == "Entire home/apt"].copy()
+homes["covered"] = homes["listings"] >= 2
+summary = homes.groupby("neighbourhood_cleansed").agg(
+    whole_homes=("id", "count"), covered_homes=("covered", "sum")
+).reset_index()
+summary["share"] = 100 * summary["covered_homes"] / summary["whole_homes"]
+
+boundary = Path("Boroughs.gpkg")
+boundary_url = "https://raw.githubusercontent.com/jreades/fsds/421dcb0885a5c74dd12fc2bcaeb303eb161facfb/data/src/Boroughs.gpkg"
+boros = gpd.read_file(boundary if boundary.exists() else boundary_url)
+assert boros.crs is not None and boros.crs.to_epsg() == 27700
+assert boros.geometry.notna().all() and not boros.geometry.is_empty.any()
+boros = boros.merge(summary, left_on="NAME", right_on="neighbourhood_cleansed", how="left")
+assert len(boros) == 33 and boros["share"].notna().all()
+ax = boros.plot(column="share", cmap="Blues", legend=True, figsize=(10, 8),
+                edgecolor="white", linewidth=0.5,
+                legend_kwds={"label": "Share of whole-home listings (%)"})
+ax.set_title("Whole homes listed by multi-listing hosts (%)", loc="center", fontsize=16, pad=12)
+for name, offset in [("City of London", (34, 48)), ("Westminster", (-52, -42))]:
+    borough = boros.loc[boros["NAME"] == name].iloc[0]
+    point = borough.geometry.representative_point()
+    label = f"{name}\n{borough['share']:.0f}% ({borough['covered_homes']:,} of {borough['whole_homes']:,})"
+    ax.annotate(label, (point.x, point.y), xytext=offset, textcoords="offset points",
+                ha="left" if offset[0] > 0 else "right", va="center", fontsize=10,
+                bbox=dict(boxstyle="round,pad=0.3", facecolor="white", edgecolor="grey"),
+                arrowprops=dict(arrowstyle="->", color="black"))
+ax.set_axis_off()
+plt.show()
+```
+
+## References
