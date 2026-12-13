@@ -22,12 +22,12 @@ execute:
 ---
 
 ```{python}
-#| label: q4-registration-data
+#| label: q4-bibliography
 #| include: false
-from pathlib import Path
-bib = Path("Q4-references.bib")
-if not bib.exists():
-    bib.write_text(r"""@article{barronHousing, author={Barron, Kyle and Kung, Edward and Proserpio, Davide}, title = {The Effect of Home-Sharing on House Prices and Rents: Evidence from {Airbnb}}, year={2021}, journal={Marketing Science}, volume={40}, number={1}, pages={23--47}, doi={10.1287/mksc.2020.1227}}
+%%bash
+if [ ! -f Q4-references.bib ]; then
+cat > Q4-references.bib <<'BIBTEX'
+@article{barronHousing, author={Barron, Kyle and Kung, Edward and Proserpio, Davide}, title = {The Effect of Home-Sharing on House Prices and Rents: Evidence from {Airbnb}}, year={2021}, journal={Marketing Science}, volume={40}, number={1}, pages={23--47}, doi={10.1287/mksc.2020.1227}}
 
 @techreport{gbTourist2024,
   author = {{VisitEngland}},
@@ -69,108 +69,83 @@ if not bib.exists():
   url = {https://www.gov.uk/introduction-to-business-rates/self-catering-and-holiday-let-accommodation},
   urldate = {2026-12-13}
 }
-""", encoding="utf-8")
+BIBTEX
+fi
+```
 
+```{python}
+#| label: q4-registration-data
+#| include: false
 import pandas as pd
+import geopandas as gpd
 import matplotlib.pyplot as plt
 
-if "q2_C" not in globals() or "q2_H" not in globals():
-    import os
-    import numpy as np
-    from pyproj import Transformer, network
-    from scipy.spatial import cKDTree
+csv_url = "https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz"
+listings = pd.read_csv(csv_url, low_memory=False, usecols=[
+    "id", "host_id", "room_type", "source", "minimum_nights", "price",
+    "estimated_occupancy_l365d", "longitude", "latitude", "neighbourhood_cleansed"
+])
+listings = listings.rename(columns={"neighbourhood_cleansed": "borough"})
+nights = pd.to_numeric(listings["estimated_occupancy_l365d"], errors="coerce")
+listings["nights"] = nights.clip(upper=255)
+minimum = pd.to_numeric(listings["minimum_nights"], errors="coerce")
+price = listings["price"].str.replace(r"[£$,\s]", "", regex=True)
+price = pd.to_numeric(price, errors="coerce")
+listings["price"] = price.where(price.between(0.01, 2000))
 
-    filename = "20260917-London-listings.csv.gz"
-    folder = Path(os.environ.get("AIRBNB_DATA_DIR", "data"))
-    Q2_FILE = "https://orca.casa.ucl.ac.uk/~jreades/data/" + filename
-    for location in [folder, folder / "raw", Path(".")]:
-        if (location / filename).is_file():
-            Q2_FILE = location / filename
-            break
-    q2_raw = pd.read_csv(Q2_FILE, low_memory=False, usecols=[
-        "id", "host_id", "source", "room_type", "minimum_nights", "price",
-        "estimated_occupancy_l365d", "latitude", "longitude", "neighbourhood_cleansed"
-    ])
-    nights = pd.to_numeric(q2_raw["estimated_occupancy_l365d"], errors="coerce").clip(upper=255)
-    min_stay = pd.to_numeric(q2_raw["minimum_nights"], errors="coerce")
-    q2_raw["host_id"] = pd.to_numeric(q2_raw["host_id"], errors="coerce")
-    active = (
-        q2_raw["host_id"].notna() & nights.gt(0) & ~min_stay.ge(30)
-        & q2_raw["room_type"].ne("Hotel room")
-        & q2_raw["source"].str.lower().ne("previous scrape")
-    )
-    q2_C = q2_raw.loc[active, ["host_id"]].copy()
-    q2_C["whole"] = q2_raw.loc[active, "room_type"].eq("Entire home/apt")
-    q2_C["over90"] = q2_C["whole"] & nights.loc[active].gt(90)
-    price = pd.to_numeric(q2_raw.loc[active, "price"].astype(str)
-                          .str.replace(r"[£$,\s]", "", regex=True), errors="coerce")
-    q2_C["revenue"] = nights.loc[active] * price.where(price.between(0.01, 2000))
-
-    coords = q2_raw.loc[active, ["longitude", "latitude"]].apply(pd.to_numeric, errors="coerce")
-    was_online = network.is_network_enabled()
-    network.set_network_enabled(False)
-    project = Transformer.from_crs(4326, 27700, always_xy=True)
-    coords["x"], coords["y"] = project.transform(coords["longitude"], coords["latitude"])
-    network.set_network_enabled(was_online)
-    assert np.isfinite(coords[["x","y"]]).all().all(), "Check projection before assigning the place indicator"
-    close_hosts = set()
-    for host_id, group in coords.groupby(q2_C["host_id"]):
-        if len(group) >= 2:
-            distances, _ = cKDTree(group[["x", "y"]]).query(group[["x", "y"]], k=2)
-            if distances[:, 1].min() <= 300:
-                close_hosts.add(host_id)
-
-    hosts = q2_C.groupby("host_id")
-    q2_H = pd.DataFrame({
-        "scale": hosts.size().ge(3),
-        "whole_over90": hosts["over90"].any(),
-        "income": hosts["revenue"].sum(min_count=1).ge(15.45 * 37.5 * 52),
-    })
-    q2_H["nearby"] = q2_H.index.isin(close_hosts)
-    q2_H["signs"] = q2_H.sum(axis=1)
-
-if "q3_affected" in globals():
-    q4 = q3_affected.copy()
-else:
-    flagged = q2_H.index[q2_H["signs"] >= 2]
-    rooms = ["Entire home/apt", "Private room", "Shared room"]
-    q4 = q2_raw.loc[q2_raw["host_id"].isin(flagged) & q2_raw["room_type"].isin(rooms)].copy()
-
-if "neighbourhood_cleansed" not in q4:
-    areas = pd.read_csv(Q2_FILE, usecols=["id", "neighbourhood_cleansed"])
-    q4 = q4.merge(areas, on="id", how="left", validate="one_to_one")
-
-active_ids = q2_raw.loc[q2_C.index, "id"]
-q4["active"] = q4["id"].isin(active_ids)
-assert q4["id"].is_unique and q4["id"].notna().all()
-assert q4["neighbourhood_cleansed"].notna().all()
-
-workload = q4.groupby("neighbourhood_cleansed").agg(
-    total=("id", "size"), active=("active", "sum")
+# A missing minimum stay does not exclude an otherwise active listing.
+listings["active"] = (
+    listings["host_id"].notna()
+    & (listings["nights"] > 0)
+    & ((minimum < 30) | minimum.isna())
+    & (listings["room_type"] != "Hotel room")
+    & (listings["source"].str.lower() != "previous scrape")
 )
-workload.index.name = "Borough"
+active = listings.loc[listings["active"]].copy()
+active["annual_income"] = active["nights"] * active["price"]
+active["whole_over_90"] = (active["room_type"] == "Entire home/apt") & (active["nights"] > 90)
+
+hosts = active.groupby("host_id").agg(
+    listing_count=("id", "size"),
+    behaviour=("whole_over_90", "any"),
+    annual_income=("annual_income", "sum")
+)
+hosts["scale"] = hosts["listing_count"] >= 3
+living_wage = 15.45 * 37.5 * 52
+hosts["income"] = hosts["annual_income"] >= living_wage
+
+# Project to metres and compare each pair of different listings once per host.
+locations = active[["host_id", "id"]].copy()
+points = gpd.points_from_xy(active["longitude"], active["latitude"], crs="EPSG:4326")
+locations["point"] = points.to_crs("EPSG:27700")
+pairs = locations.merge(locations, on="host_id")
+pairs = pairs.loc[pairs["id_x"] < pairs["id_y"]]
+distance = gpd.GeoSeries(pairs["point_x"]).distance(pairs["point_y"])
+nearby_hosts = pairs.loc[distance <= 300, "host_id"]
+hosts["place"] = hosts.index.isin(nearby_hosts)
+
+indicators = ["scale", "behaviour", "income", "place"]
+professional = hosts.loc[hosts[indicators].sum(axis=1) >= 2]
+review_share = (professional["behaviour"] & professional["income"]
+                & ~professional["scale"] & ~professional["place"]).mean()
+
+# Include all homes and rooms from these hosts, even if they are not active.
+room_types = ["Entire home/apt", "Private room", "Shared room"]
+flagged = listings.loc[listings["host_id"].isin(professional.index)
+                       & listings["room_type"].isin(room_types)]
+workload = flagged.groupby("borough").agg(total=("id", "size"), active=("active", "sum"))
 workload["other"] = workload["total"] - workload["active"]
-if "q3_main" in globals():
-    assert workload["total"].sum() == q3_main["listings"]
-    assert workload["active"].sum() == q3_main["active"]
 
-minutes_per_check = 15
-hours_per_day = 7.5
-for group in ["total", "active", "other"]:
-    workload[group + "_days"] = workload[group] * minutes_per_check / (60 * hours_per_day)
-
+days_per_check = 15 / (7.5 * 60)
+workload["Active listings"] = workload["active"] * days_per_check
+workload["Other flagged listings"] = workload["other"] * days_per_check
+workload["total_days"] = workload["total"] * days_per_check
 workload = workload.sort_values("total_days", ascending=False)
-london = workload.sum()
-top_three_count = workload.head(3)["total"].sum()
-top_three = top_three_count / london["total"]
 
-professional = q2_H.loc[q2_H["signs"] >= 2]
-scale_col = "s_scale" if "s_scale" in professional else "scale"
-place_col = "s_place" if "s_place" in professional else "nearby"
-reviews_only = ~professional[scale_col] & ~professional[place_col]
-review_share = reviews_only.mean()
-listing_count = f"{london['total']:,.0f}"
-staff_days = f"{round(london['total_days'], -2):,.0f}"
+london_days = workload["total_days"].sum()
+top_three = workload.head(3)["total_days"].sum() / london_days
+listing_count = f"{len(flagged):,}"
+staff_days = f"{round(london_days, -2):,.0f}"
 ```
 
 **We recommend that the Mayor support registration but not endorse the Council Tax surcharge as proposed.** Registration could improve enforcement, while the effectiveness and fairness of higher taxation require further assessment.
@@ -204,25 +179,20 @@ Visitors spend money in local shops and restaurants [@gbTourist2024, p. 31]. Hig
 #| fig-cap: "Estimated registration workload by London borough"
 #| fig-pos: H
 #| out-width: 100%
-top = workload.sort_values("total_days", ascending=False).head(10)
-top = top.sort_values("total_days")
-
-fig, ax = plt.subplots(figsize=(7, 3.4))
-top["total_days"].plot.barh(ax=ax, color="#C5C5C5", width=0.62)
-top["active_days"].plot.barh(ax=ax, color="#414141", width=0.62)
-
+top = workload.head(10).sort_values("total_days")
+ax = top[["Active listings", "Other flagged listings"]].plot(
+    kind="barh", stacked=True, color=["#414141", "#C5C5C5"],
+    figsize=(7, 3.4), width=0.62
+)
 ax.set_xlabel("Estimated staff-days for initial checks")
 ax.set_ylabel("")
 ax.set_xlim(0, top["total_days"].max() * 1.17)
-ax.legend(["Other flagged listings", "Active listings"], loc="lower right", frameon=False)
-
+ax.legend(loc="lower right", frameon=False)
 for i, days in enumerate(top["total_days"]):
     ax.text(days + 3, i, f"{days:.1f}", va="center", fontsize=9)
-
 for side in ["top", "right", "left"]:
     ax.spines[side].set_visible(False)
-
-fig.tight_layout()
+plt.tight_layout()
 plt.show()
 ```
 
