@@ -1,0 +1,193 @@
+---
+format: pdf
+bibliography: reference.bib
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+---
+
+```{python}
+#| label: q3-setup
+#| include: false
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from pyproj import Transformer
+from scipy.spatial import cKDTree
+
+# Use the course snapshot, preferring an existing local copy.
+filename = "20260917-London-listings.csv"
+data_dir = Path(os.environ.get("AIRBNB_DATA_DIR", "data"))
+local_files = (
+    folder / name
+    for folder in (data_dir, data_dir / "raw", Path("."))
+    for name in (filename + ".gz", filename)
+)
+Q2_FILE = next((path for path in local_files if path.is_file()),
+               f"https://orca.casa.ucl.ac.uk/~jreades/data/{filename}.gz")
+q2_raw = pd.read_csv(Q2_FILE, usecols=[
+    "id", "host_id", "source", "room_type", "property_type", "minimum_nights", "price",
+    "estimated_occupancy_l365d", "latitude", "longitude", "neighbourhood_cleansed",
+], low_memory=False)
+
+# Reproduce the group's active-listing sample and host indicators.
+nights = pd.to_numeric(q2_raw["estimated_occupancy_l365d"], errors="coerce").clip(upper=255)
+min_stay = pd.to_numeric(q2_raw["minimum_nights"], errors="coerce")
+q2_raw["host_id"] = pd.to_numeric(q2_raw["host_id"], errors="coerce")
+active = (
+    q2_raw["host_id"].notna() & nights.gt(0) & ~min_stay.ge(30)
+    & q2_raw["room_type"].ne("Hotel room")
+    & q2_raw["source"].str.lower().ne("previous scrape")
+)
+q2_C = q2_raw.loc[active, ["host_id"]].copy()
+q2_C["whole"] = q2_raw.loc[active, "room_type"].eq("Entire home/apt")
+q2_C["over90"] = q2_C["whole"] & nights.loc[active].gt(90)
+price = pd.to_numeric(q2_raw.loc[active, "price"].astype(str)
+                      .str.replace(r"[£$,\s]", "", regex=True), errors="coerce")
+q2_C["revenue"] = nights.loc[active] * price.where(price.between(0.01, 2000))
+
+# Project to metres, then look for a pair within 300 m under the same host.
+coords = q2_raw.loc[active, ["longitude", "latitude"]].apply(pd.to_numeric, errors="coerce")
+project = Transformer.from_crs(4326, 27700, always_xy=True)
+coords["x"], coords["y"] = project.transform(coords["longitude"], coords["latitude"])
+coords = coords.loc[np.isfinite(coords[["x", "y"]]).all(axis=1)]
+close_hosts = set()
+for host_id, group in coords.groupby(q2_C["host_id"]):
+    if len(group) >= 2:
+        distances, _ = cKDTree(group[["x", "y"]]).query(group[["x", "y"]], k=2)
+        if distances[:, 1].min() <= 300:
+            close_hosts.add(host_id)
+
+hosts = q2_C.groupby("host_id")
+q2_H = pd.DataFrame({
+    "scale": hosts.size().ge(3),
+    "whole_over90": hosts["over90"].any(),
+    "income": hosts["revenue"].sum(min_count=1).ge(15.45 * 37.5 * 52),
+})
+q2_H["nearby"] = q2_H.index.isin(close_hosts)
+q2_H["signs"] = q2_H.sum(axis=1)
+```
+
+<!-- BEGIN Q3 -->
+
+## 3. How many properties would be affected by the opposition's proposal?
+
+```{python}
+#| label: q3-coverage-data
+#| include: false
+
+import pandas as pd
+
+q3_room_categories = ["Entire home/apt", "Private room", "Shared room"]
+q3_home_or_room = q2_raw["room_type"].isin(q3_room_categories)
+q3_listings = q2_raw.loc[q3_home_or_room]
+q3_scenarios = []
+for minimum_signs in (1, 2, 3):
+    host_ids = q2_H.index[q2_H["signs"].ge(minimum_signs)]
+    listing_ids = q3_listings.loc[q3_listings["host_id"].isin(host_ids), "id"]
+    q3_scenarios.append({
+        "signs": minimum_signs,
+        "accounts": len(host_ids),
+        "listings": listing_ids.nunique(),
+        "active": listing_ids.loc[listing_ids.index.isin(q2_C.index)].nunique(),
+    })
+
+q3_coverage = pd.DataFrame(q3_scenarios).set_index("signs")
+q3_main = q3_coverage.loc[2]
+q3_host_count = f"{q3_main['accounts']:,}"
+q3_main_total = f"{q3_main['listings']:,}"
+q3_active_total = f"{q3_main['active']:,}"
+q3_all_share = f"{q3_main['listings'] / q2_raw['id'].nunique():.1%}"
+q3_active_share = f"{q3_main['active'] / len(q2_C):.1%}"
+q3_one_total = f"{q3_coverage.loc[1, 'listings']:,}"
+q3_three_total = f"{q3_coverage.loc[3, 'listings']:,}"
+q3_difference = f"{q3_main['listings'] - q3_main['active']:,}"
+
+q3_host_ids = q2_H.index[q2_H["signs"].ge(2)]
+q3_affected = q3_listings.loc[q3_listings["host_id"].isin(q3_host_ids)]
+q3_whole = q3_affected["room_type"].eq("Entire home/apt")
+q3_whole_total = f"{q3_affected.loc[q3_whole, 'id'].nunique():,}"
+q3_room_total = f"{q3_affected.loc[~q3_whole, 'id'].nunique():,}"
+
+# When merged with Q2, look up any missing fields by listing ID.
+q3_fields = ["property_type", "neighbourhood_cleansed"]
+q3_missing = [field for field in q3_fields if field not in q3_affected]
+if q3_missing:
+    q3_lookup = pd.read_csv(Q2_FILE, usecols=["id", *q3_missing], low_memory=False)
+    q3_affected = q3_affected.merge(q3_lookup, how="left", on="id", validate="one_to_one")
+
+q3_by_borough = q3_affected.groupby("neighbourhood_cleansed")["id"].nunique()
+q3_westminster = q3_by_borough.loc["Westminster"]
+q3_kensington = q3_by_borough.loc["Kensington and Chelsea"]
+q3_borough_share = f"{(q3_westminster + q3_kensington) / q3_main['listings']:.1%}"
+
+q3_property_type = q3_affected["property_type"]
+q3_hotel_label = q3_property_type.str.contains(
+    r"\b(?:hotel|aparthotel|hostel)\b", case=False, na=False
+)
+q3_hotel_label_total = f"{q3_affected.loc[q3_hotel_label, 'id'].nunique():,}"
+
+```
+
+London councils could have **`{python} q3_main_total` Airbnb listings** to check under the proposed registration scheme. This represents `{python} q3_all_share` of all London listings in the September 2026 snapshot [@q3londonlistings2026]. Using active listings, we identified `{python} q3_host_count` host accounts meeting at least two of our four indicators. We then counted each distinct listing linked to them, including entire homes and rooms because the proposal leaves the treatment of rooms open.
+
+Of these listings, **`{python} q3_active_total`** met our definition of an active short-term let. They represented `{python} q3_active_share` of London’s active listings. The other `{python} q3_difference` fell outside our active sample. Some required a minimum stay of 30 nights or more. Others did not appear in the latest search, although Inside Airbnb had found them earlier and confirmed their pages were still online [@q3dictionary2022]. We also required a positive estimate of nights booked in the past year. Inside Airbnb derives its occupancy estimates from guest reviews [@q3dataassumptions]. We kept these listings in the initial count because the proposal targets hosts and leaves open which of their properties must be registered.
+
+Keeping the four indicators fixed, the number of listings to check rises to `{python} q3_one_total` if one sign is enough and falls to `{python} q3_three_total` if three are required (@tbl-q3-coverage). The stricter rule would exclude a host letting a single busy flat, even if that host met both the bookings and income tests.
+
+```{python}
+#| label: q3-coverage-table-output
+#| echo: false
+#| output: asis
+
+print("| Indicators required | Host accounts | Listings to check | Of these, active |")
+print("|:--|--:|--:|--:|")
+for threshold, row in q3_coverage.iterrows():
+    label = f"At least {threshold}"
+    if threshold == 2:
+        label += " (main)"
+    print(f"| {label} | {row['accounts']:,} | {row['listings']:,} | {row['active']:,} |")
+print("\n: How the definition of a professional host affects registration checks. {#tbl-q3-coverage}\n")
+```
+
+Westminster had the most listings to check (`{python} f"{q3_westminster:,}"`), followed by Kensington and Chelsea (`{python} f"{q3_kensington:,}"`). Together they accounted for **`{python} q3_borough_share`** of London’s flagged listings (@fig-q3-boroughs), so almost three in ten initial checks would fall in these two boroughs. Assessing pressure on local housing would also require counting distinct homes and comparing them with each borough’s housing stock.
+
+```{python}
+#| label: fig-q3-boroughs
+#| fig-cap: "The five London boroughs with the most entire-home or room listings to check under the proposed register, September 2026."
+#| fig-alt: "Horizontal bars rank Westminster first, followed by Kensington and Chelsea, Camden, Tower Hamlets, and Hammersmith and Fulham."
+#| echo: false
+
+import matplotlib.pyplot as plt
+from matplotlib.ticker import StrMethodFormatter
+
+q3_top_five = q3_by_borough.nlargest(5)
+q3_fig, q3_ax = plt.subplots(figsize=(7.0, 2.9), layout="constrained")
+q3_bars = q3_ax.barh(q3_top_five.index, q3_top_five.values, color="#286B77", height=0.64)
+q3_ax.invert_yaxis()
+q3_ax.bar_label(q3_bars, labels=[f"{count:,}" for count in q3_top_five], padding=4)
+q3_ax.set_xlim(0, q3_top_five.max() * 1.16)
+q3_ax.set_xlabel("Listings to check")
+q3_ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+q3_ax.set_axisbelow(True)
+q3_ax.grid(axis="x", alpha=0.2)
+for side in ("top", "right", "left"):
+    q3_ax.spines[side].set_visible(False)
+q3_ax.tick_params(axis="y", length=0)
+plt.show()
+```
+
+Of the listings flagged, `{python} q3_whole_total` were for entire homes and `{python} q3_room_total` for private or shared rooms. Two bedrooms in one flat can appear as separate listings [@q3cosh2020, p. 11]. Hotels sometimes list accommodation as private rooms [@q3adamiak2022]. In our London sample, `{python} q3_hotel_label_total` flagged listings mentioned a hotel, aparthotel or hostel in their detailed property type. Our figures also miss homes listed only on other platforms. A hosting business can manage listings for several owners [@q3bosma2022], which makes ownership difficult to establish from an account alone.
+
+To identify which homes would face higher Council Tax, councils would still need to match listings by address across platforms, check those addresses against local tax records and apply the final eligibility rules. 
+
+<!-- END Q3 -->
+
+## References {.unnumbered}
+
+::: {#refs}
+:::
