@@ -1,0 +1,209 @@
+---
+title: "4. What are the likely pros and cons of the opposition's proposal (for the Mayor, for residents, and for the city)?"
+bibliography: Q4-references.bib
+csl: https://raw.githubusercontent.com/jreades/fsds/421dcb0885a5c74dd12fc2bcaeb303eb161facfb/assessments/harvard-cite-them-right.csl
+lang: en-GB
+jupyter: python3
+format:
+  html:
+    embed-resources: true
+  pdf:
+    documentclass: article
+    papersize: a4
+    fontsize: 11pt
+    geometry: [left=0.85in, right=0.85in, top=0.65in, bottom=0.75in]
+    include-in-header:
+      text: |
+        \usepackage{caption}
+        \captionsetup[figure]{labelsep=period}
+execute:
+  echo: false
+  warning: false
+---
+
+```{python}
+#| label: q4-bibliography
+#| include: false
+%%bash
+if [ ! -f Q4-references.bib ]; then
+cat > Q4-references.bib <<'BIBTEX'
+@article{barronHousing, author={Barron, Kyle and Kung, Edward and Proserpio, Davide}, title = {The Effect of Home-Sharing on House Prices and Rents: Evidence from {Airbnb}}, year={2021}, journal={Marketing Science}, volume={40}, number={1}, pages={23--47}, doi={10.1287/mksc.2020.1227}}
+
+@techreport{gbTourist2024,
+  author = {{VisitEngland}},
+  year = {2025},
+  title = {{GB Tourist Annual Report 2024}: Domestic overnight trips in {Britain} and in {England}},
+  institution = {VisitEngland},
+  url = {https://www.visitbritain.org/sites/ind/files/2025-05/GB%20Tourist%202024%20report%2C%20domestic%20overnight%20trips.pdf},
+  urldate = {2026-12-13}
+}
+
+@online{glaPrecept26,
+  author = {{Greater London Authority}},
+  year = {2026},
+  title = {{MD3472} Approval of 2026--27 Council Tax and precepts and communication to council taxpayers},
+  url = {https://www.london.gov.uk/md3472-approval-2026-27-council-tax-and-precepts-and-communication-council-taxpayers},
+  urldate = {2026-12-13}
+}
+
+@book{dataFeminism,
+  author = {D'Ignazio, Catherine and Klein, Lauren F.},
+  title = {Data Feminism},
+  year = {2020},
+  address = {Cambridge, MA},
+  publisher = {MIT Press},
+  doi = {10.7551/mitpress/11805.001.0001}
+}
+
+@online{engRegister,
+  author = {{Department for Business, Innovation, Science and Trade} and {Department for Business and Trade}},
+  year = {2026},
+  title = {Letting out a self-catering holiday home in England: rules and regulations},
+  url = {https://www.gov.uk/guidance/letting-out-a-self-catering-holiday-home-in-england-rules-and-regulations},
+  urldate = {2026-12-13}
+}
+
+@online{engRates,
+  author = {{GOV.UK}},
+  title = {Business rates: self-catering and holiday let accommodation},
+  url = {https://www.gov.uk/introduction-to-business-rates/self-catering-and-holiday-let-accommodation},
+  urldate = {2026-12-13}
+}
+BIBTEX
+fi
+```
+
+```{python}
+#| label: q4-registration-data
+#| include: false
+import pandas as pd
+import geopandas as gpd
+import matplotlib.pyplot as plt
+
+csv_url = "https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz"
+listings = pd.read_csv(csv_url, low_memory=False, usecols=[
+    "id", "host_id", "room_type", "source", "minimum_nights", "price",
+    "estimated_occupancy_l365d", "longitude", "latitude", "neighbourhood_cleansed"
+])
+listings = listings.rename(columns={"neighbourhood_cleansed": "borough"})
+nights = pd.to_numeric(listings["estimated_occupancy_l365d"], errors="coerce")
+listings["nights"] = nights.clip(upper=255)
+minimum = pd.to_numeric(listings["minimum_nights"], errors="coerce")
+price = listings["price"].str.replace(r"[£$,\s]", "", regex=True)
+price = pd.to_numeric(price, errors="coerce")
+listings["price"] = price.where(price.between(0.01, 2000))
+
+# A missing minimum stay does not exclude an otherwise active listing.
+listings["active"] = (
+    listings["host_id"].notna()
+    & (listings["nights"] > 0)
+    & ((minimum < 30) | minimum.isna())
+    & (listings["room_type"] != "Hotel room")
+    & (listings["source"].str.lower() != "previous scrape")
+)
+active = listings.loc[listings["active"]].copy()
+active["annual_income"] = active["nights"] * active["price"]
+active["whole_over_90"] = (active["room_type"] == "Entire home/apt") & (active["nights"] > 90)
+
+hosts = active.groupby("host_id").agg(
+    listing_count=("id", "size"),
+    behaviour=("whole_over_90", "any"),
+    annual_income=("annual_income", "sum")
+)
+hosts["scale"] = hosts["listing_count"] >= 3
+living_wage = 15.45 * 37.5 * 52
+hosts["income"] = hosts["annual_income"] >= living_wage
+
+# Project to metres and compare each pair of different listings once per host.
+locations = active[["host_id", "id"]].copy()
+points = gpd.points_from_xy(active["longitude"], active["latitude"], crs="EPSG:4326")
+locations["point"] = points.to_crs("EPSG:27700")
+pairs = locations.merge(locations, on="host_id")
+pairs = pairs.loc[pairs["id_x"] < pairs["id_y"]]
+distance = gpd.GeoSeries(pairs["point_x"]).distance(pairs["point_y"])
+nearby_hosts = pairs.loc[distance <= 300, "host_id"]
+hosts["place"] = hosts.index.isin(nearby_hosts)
+
+indicators = ["scale", "behaviour", "income", "place"]
+professional = hosts.loc[hosts[indicators].sum(axis=1) >= 2]
+review_share = (professional["behaviour"] & professional["income"]
+                & ~professional["scale"] & ~professional["place"]).mean()
+
+# Include all homes and rooms from these hosts, even if they are not active.
+room_types = ["Entire home/apt", "Private room", "Shared room"]
+flagged = listings.loc[listings["host_id"].isin(professional.index)
+                       & listings["room_type"].isin(room_types)]
+workload = flagged.groupby("borough").agg(total=("id", "size"), active=("active", "sum"))
+workload["other"] = workload["total"] - workload["active"]
+
+days_per_check = 15 / (7.5 * 60)
+workload["Active listings"] = workload["active"] * days_per_check
+workload["Other flagged listings"] = workload["other"] * days_per_check
+workload["total_days"] = workload["total"] * days_per_check
+workload = workload.sort_values("total_days", ascending=False)
+
+london_days = workload["total_days"].sum()
+top_three = workload.head(3)["total_days"].sum() / london_days
+listing_count = f"{len(flagged):,}"
+staff_days = f"{round(london_days, -2):,.0f}"
+```
+
+**We recommend that the Mayor support registration but not endorse the Council Tax surcharge as proposed.** Registration could improve enforcement, while the effectiveness and fairness of higher taxation require further assessment.
+
+**For the Mayor**
+
+Supporting registration could help the Mayor regain the political initiative by responding to voters’ housing concerns and demonstrating a commitment to fair regulation. Boroughs could match registered addresses against council tenancy records to investigate the adviser’s suspected unauthorised subletting. Supporting such checks would expose the Mayor’s team to scrutiny, but refusing them could appear to protect the adviser.
+
+A further political risk comes from introducing an unfair or undeliverable tax. Around `{python} f"{review_share:.0%}"` of hosts classified as professional qualify solely through estimated bookings and income. Both indicators depend on nights inferred from guest reviews, so the same error could affect both. Tax bills based on these estimates could therefore be wrong. Moreover, the Mayor proposed the GLA’s share of Council Tax for 2026–27 and the London Assembly approved it [@glaPrecept26]. The legal powers needed for a separate surcharge must be confirmed before making political commitments.
+
+**For residents**
+
+Airbnb growth has been linked to higher rents in the United States [@barronHousing]. Higher Council Tax may encourage some London owners to return properties to long-term renting, potentially easing local housing pressure. Registration could also improve neighbourhood conditions by providing verified addresses and contact details, making complaints easier to investigate.
+
+However, owners may sell their properties, raise nightly prices or absorb the additional cost rather than offer long-term tenancies. Therefore, fewer Airbnb listings would not necessarily mean more rental homes or lower rents. Regulation could also disadvantage households that share their homes to supplement their income. As @dataFeminism argue, the categories we use reflect choices about whom to count. Our definition of a professional landlord is an analytical choice rather than a legal category. Applying it without verification could impose unnecessary costs on ordinary residents. Councils should verify property use, protect personal information and allow residents to challenge incorrect decisions.
+
+{{< pagebreak >}}
+
+**For the city**
+
+A national registration scheme is already being developed in England [@engRegister]. Access to registration data could help boroughs target enforcement without duplicating systems. A surcharge could also generate additional revenue from eligible properties that remain subject to Council Tax.
+
+However, implementation requires staff and funding. An initial 15-minute check of each of the `{python} listing_count` identified listings could require around `{python} staff_days` staff-days, assuming a 7.5-hour working day. Westminster, Kensington and Chelsea, and Camden together account for around `{python} f"{top_three:.0%}"` of the estimated workload (@fig-borough-coverage). This supports allocating enforcement resources according to local needs, with active listings checked first.
+
+A major weakness of the proposal is that not all commercial holiday lets pay Council Tax. In England, properties that meet the commercial availability and letting requirements are assessed for Business Rates instead [@engRates]. Raising Council Tax could therefore miss some of the most commercial operators while increasing costs for less intensive ones. Moreover, if higher taxes successfully encourage owners to switch to long-term renting, councils may collect less surcharge revenue.
+
+Visitors spend money in local shops and restaurants [@gbTourist2024, p. 31]. Higher taxes could be passed on to visitors, potentially reducing that spending. Some visitors may switch to hotels, making the overall economic impact uncertain.
+
+```{python}
+#| label: fig-borough-coverage
+#| fig-cap: "Estimated registration workload by London borough"
+#| fig-pos: H
+#| out-width: 100%
+top = workload.head(10).sort_values("total_days")
+ax = top[["Active listings", "Other flagged listings"]].plot(
+    kind="barh", stacked=True, color=["#414141", "#C5C5C5"],
+    figsize=(7, 3.4), width=0.62
+)
+ax.set_xlabel("Estimated staff-days for initial checks")
+ax.set_ylabel("")
+ax.set_xlim(0, top["total_days"].max() * 1.17)
+ax.legend(loc="lower right", frameon=False)
+for i, days in enumerate(top["total_days"]):
+    ax.text(days + 3, i, f"{days:.1f}", va="center", fontsize=9)
+for side in ["top", "right", "left"]:
+    ax.spines[side].set_visible(False)
+plt.tight_layout()
+plt.show()
+```
+
+**Next steps**
+
+1. **Support registration:** Secure borough access to the national register and prioritise checks in areas with concentrated commercial activity.
+2. **Verify tax status:** Work with the Valuation Office to check which properties should be assessed for Business Rates before considering higher charges.
+3. **Review after 12 months:** Assess compliance, complaint resolution, administrative costs and homes returned to long-term use.
+
+Our estimates rely on listings rather than verified properties and bookings, while checking times are illustrative. They can guide enforcement priorities but cannot determine tax liability or predict housing gains.
+
+{{< pagebreak >}}
+
+## References

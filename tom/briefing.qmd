@@ -110,14 +110,11 @@ available_all_year = int((df["availability_365"] == 365).sum())
 pct_more_than_90 = more_than_90 / total_listings * 100
 pct_available_all_year = available_all_year / total_listings * 100
 ```
-
 ## 1. Is Airbnb 'out of control' in London?
 
-London already has one of the most developed regulatory frameworks for short-term rentals in the UK through the 90-day rule, which limits entire-home short lets without planning permission. The existence of this regulation suggests that policymakers have recognised the risks associated with the sector and have attempted to manage them. Under current legislation, it is unlawful for a residential property to be used as "temporary sleeping accommodation" for more than 90 nights in a calendar year without planning permission [@deregulation2015]. However, as outlined in @tbl-summarytable below, in a year's worth of data, 52% of listings were advertised as available for more than 90 days per year. While availability does not necessarily mean a property has exceeded the legal limit, the scale of these listings raises questions about the effectiveness of existing enforcement mechanisms.
+Deciding if London has an out-of-control problem is almost entirely a question of perspective. London has one of the most developed regulatory frameworks for short-term rentals in the UKthroughthe90-dayrule,whichlimitsentire-homeshortletswithout planning permission. Under current legislation, it is unlawful for a residential property to be used as “temporary sleeping accommodation” for more than 90 nights in a calendar year without planning permission (City? of London Corporation, 2026). However, table 1 shows that, in a year’s worth of data, 52% of listings were advertised as available for more than 90 days. We consider literature to define a “professional host” later in this briefing.  While availability does not necessarily mean a property has exceeded the legal limit of stays, the scale of these listings raises questions about the effectiveness of existing enforcement mechanisms. In this breif, we rely on Inside Airbnb, an independent copy of the information Airbnb publishes about its listings, which is not endorsed by Airbnb and covers only that one platform [@insideairbnb].
 
-Concerns regarding the growth of the short-term rental sector extend beyond London. The UK Government identified the rapid expansion of short-term lets as a policy concern and introduced provisions for a registration scheme through the Levelling-up and Regeneration Act [@lura2023]. The proposed register is intended to provide local authorities with improved information and powers to understand the distribution of short-term lets and manage their cumulative impacts [@dcms2024].
-
-These concerns are reflected within academic literature. @Shabrina:2019 argue that, if left unmanaged, short-term lets can contribute to rising rental costs and remove housing stock from the longer-term market, potentially undermining local authorities' ability to meet housing targets. Figure 1 shows the distribution of Airbnb listings and their pricing across London. The map shows a clear pattern of higher costs associated with listings within central boroughs of London but more importantly, a pattern of clustering can be identified in some central boroughs such as Westminster, Kensington and Chelsea and Camden and therefore could be argued to have an out of control problem with Airbnb. Caution should be taken when describing this relationship, as we are analysing the listing dataset we would be encouraged to make assumptions that Airbnb listings cause the increase in rental costs in the local area but it could also be that rental prices in the local area have driven up the costs needed to maintain the Airbnb listings and thus an increase in price.
+The UK Government identified the rapid expansion of short-term lets as a policy concern and introduced provisions for a registration scheme through the UK Parliament (2023). The proposed register is intended to provide local authorities with improved information and powers to understand the distribution of short-term lets and manage their cumulative impacts (Department for Culture, Media and Sport, 2024). These concerns are reflected within academic literature. Shabrina, Arcaute and Batty (2019) argue that, if left unmanaged, short-term lets can contribute to rising rental costs and remove housing stock from the longer-term market, potentially undermining local authorities’ ability to meet housing targets.
 
 ```{python}
 #| label: fig-Map1
@@ -157,7 +154,9 @@ plt.tight_layout()
 plt.show()
 ```
 
-At a city-wide level, however, the scale of Airbnb's presence appears relatively modest. London contains approximately 97,000 listings across 3.85 million dwellings, equivalent to around 2.5% of the housing stock [@gla2026]. The issue instead appears to be one of spatial concentration. City-wide averages mask substantial local variation and potentially acute pressures in specific neighbourhoods [@shabrinaLondon]. Figure 2 Shows the distribution of listings that are registered as "entire homes" by borough in London. A pattern emerges where the boroughs with the highest percentage of listings registered as entire homes are located centrally along the north side of the River Thames. Noticeably, Kensington and Chelsea and Westminster. It could therefore be argued that specific boroughs in London have an out of control problem with clustered Airbnb listings, but with the poor quality of data from the scraped dataset and limited ability to draw causal relationships.
+Figure 1 shows the distribution of Airbnb listings and their pricing across London. The map shows a pattern of higher costs associated with listings within central boroughs such as Westminster, Kensington and Chelsea and Camden. The issue can be described as one of spatial concentration. City-wide averages mask substantial local variation and potentially acute pressures in specific neighbourhoods (Shabrina et al., 2022). Researchers studied the impacts of Airbnb-induced gentrification, which can impact local neighbours in connection with these clusters, and found that clustering accelerated the cost of long-term rentals in those neighbourhoods. From this perspective and in connection with central governments' keen eye on unlocking housing, Airbnb may look out of control, but we make assumptions that Airbnb listings cause the increase in rental costs in the local area but it could also be that rental prices in the local area have driven up the costs of maintaing and Airbnb listing. As we outline from the start, concluding on this question is all in the perspective of what we include and don't include. At a city-wide level, however, the scale of Airbnb’s presence appears relatively sparse. Figure 2 shows the distribution of listings that are registered as “entire homes” by borough in London. It could be argued that specific boroughs in London have an out-of-control problem with clustered Airbnb listings, even if London as a whole cannot be characterised as having an out-of control Airbnb sector.
+
+The Airbnb data has been processed by Airbnb and elements have been removed. Python Push Party would advise that you use caution with the analysis contained within this report, as we do not know what data has been removed and whether Airbnb listings are truly captured within the data. 
 
 ```{python}
 #| echo: false
@@ -248,8 +247,6 @@ pct_entire_home = joined['entire_home'].mean() * 100
 entire_home_count = joined['entire_home'].sum()
 
 ```
-
-Consequently, the question may be less whether London has failed to control Airbnb activity and more whether particular boroughs have struggled to manage highly concentrated short-term letting markets. Viewed from this perspective, there is a stronger case for arguing that boroughs such as Camden have experienced regulatory challenges, even if London as a whole cannot be characterised as having an out-of-control Airbnb sector.
 
 ```{python}
 #| label: tbl-summarytable
@@ -533,16 +530,18 @@ Q2_TABLE_MD = "\n".join([
 
 ## 2. How many "professional landlords" are there?
 
-**Short answer.** Our best estimate is that about `{python} K2["c2_n"]` Airbnb hosts, roughly `{python} K2["c2_pct"]` of the `{python} K2["hosts_n"]` active hosts in London, show enough signs of running a business to be called professional landlords, and the figure could fall as low as `{python} K2["rng_lo"]` or rise as high as `{python} K2["rng_hi"]` depending on how strict the test is. An exact count cannot be produced from public data because nobody outside the platform can see who is letting which homes and for how many nights, and this lack of visibility is the most important finding for the Mayor.
+**Short answer.** Our best estimate is that about `{python} K2["c2_n"]` Airbnb hosts, roughly `{python} K2["c2_pct"]` of the `{python} K2["hosts_n"]` active hosts in London, show enough signs of running a business to be called professional landlords, and the figure could fall as low as `{python} K2["rng_lo"]` or rise as high as `{python} K2["rng_hi"]`.
 
-**The law exists, but it is hard to enforce without data.** London homes may be let for at most 90 nights a year without planning permission [@deregulation2015], yet boroughs have no routine access to booking records, and London Councils reports that this prevents officers from spotting breaches [@londoncouncils2020]. Estimates of how often the limit is broken therefore depend heavily on who holds the data: figures supplied by Airbnb to Hackney implied that fewer than 3% of its Airbnb properties exceeded the limit, whereas Camden's own research found that 48% did in 2019, although the two boroughs used different methods and the results cannot be compared directly [@londoncouncils2020]. A national register that would help close this gap is not yet live and Government expects it from March 2027 [@govuk_register], so we rely on Inside Airbnb, an independent copy of the information Airbnb publishes about its listings, which is not endorsed by Airbnb and covers only that one platform [@q3dataassumptions].
+Estimates of how often the limits on listings are broken depend heavily on who holds the data: figures supplied by Airbnb to Hackney implied that fewer than 3% of its Airbnb properties exceeded the limit, whereas Camden's own research found that 48% did in 2019, although the two boroughs used different methods and the results cannot be compared directly [@londoncouncils2020]. 
 
-**What makes a landlord "professional"?** The law gives no definition, so we look for signs that someone is running a business rather than renting out a spare room, and because any single sign can mislead, we use four that tend to go wrong in different ways and treat a host as professional when they show **two or more** of them:
+**What makes a landlord "professional"? We consider the conditions below:** 
 
 - *Scale:* running `{python} K2["scale_min"]` or more active listings, which suggests a business but will miss someone operating from a single flat and may wrongly include a resident who rents out several rooms in their own house.
 - *Behaviour:* letting a whole home for more than 90 nights a year, which is the legal limit. Once a home is booked for about `{python} K2["ceil"]` nights, its owner has only `{python} K2["left"]` nights a year left to live there, so it is unlikely to be their main home.
 - *Income:* estimated earnings above what a full-time worker would receive on the London Living Wage, about `{python} K2["llw"]` a year [@llw2026]. These figures are revenue before any costs are paid, so they overstate what a host actually keeps.
-- *Place:* two or more of a host's listings within `{python} K2["cluster_m"]` m of each other, which we use as a rough sign that they sit in the same building or on the same block. Airbnb blurs the shown location of each listing by up to `{python} K2["blur_m"]` m [@q3dataassumptions], so we allow that distance in each direction, thereby doubling it.
+- *Place:* two or more of a host's listings within `{python} K2["cluster_m"]` m of each other, which we use as a rough sign that they sit in the same building or on the same block. Airbnb blurs the shown location of each listing by up to `{python} K2["blur_m"]` m [@insideairbnb], so we allow double that distance.
+
+@tbl-q2-rules shows how many hosts each test picks out, and what share of listings and estimated income those hosts account for.
 
 
 ```{python}
@@ -554,11 +553,14 @@ Q2_TABLE_MD = "\n".join([
 display(Markdown(Q2_TABLE_MD))
 ```
 
-**Transparency and limitations**
+**Why the numbers need care.**
 
-- *Averages hide how unevenly listings and income are shared.* `{python} K2["skew"]` Overall, `{python} K2["single_pct"]` of hosts run a single listing, while the `{python} K2["big_n"]` hosts with more than ten run `{python} K2["big_list_pct"]` of all listings (@fig-q2-tail). This is consistent with the GLA's 2019 finding that 84% of hosts had a single listing and that the 1% of hosts with more than ten listings ran 15% of active lets [@q3cosh2020].
-- *A host is not always a landlord.* Some of the largest hosts are probably agencies managing homes on behalf of owners, which our data cannot reveal, so the number of people who actually own these homes is unknown, and a register that requires hosts to sign up would identify the manager and not necessarily the owner who benefits.
-- *Bookings and income are estimates drawn from a single platform.* Inside Airbnb infers nights booked from guest reviews, assuming that half of guests leave a review and that the average stay is three nights, and it caps the result at 70% of the year [@q3dataassumptions]. If more guests leave reviews than assumed we overstate how busy homes are, and if fewer do we understate it, while at the cap we cannot distinguish a home booked for 255 nights from one booked all year. Because other booking platforms are invisible to us, the true numbers are probably higher [@q3cosh2020].
+- *Averages hide how unevenly listings and income are shared.* `{python} K2["skew"]` Overall, `{python} K2["single_pct"]` of hosts run a single listing, while the `{python} K2["big_n"]` hosts with more than ten run `{python} K2["big_list_pct"]` of all listings (@fig-q2-tail). This is consistent with the GLA's 2019 finding that 84% of hosts had a single listing and that the 1% of hosts with more than ten listings ran 15% of active lets [@gla2020].
+- *A host is not always a landlord.* Some of the largest hosts are agencies managing homes on behalf of owners, which our data cannot reveal, so the number of people who actually own these homes is unknown, and a register that requires hosts to sign up would identify the manager and not necessarily the owner who benefits.
+- *Bookings and income are estimates drawn from a single platform.* Inside Airbnb infers nights booked from guest reviews, assuming that half of guests leave a review and that the average stay is three nights, and it caps the result at 70% of the year [@insideairbnb]. If more guests leave reviews than assumed, we overstate how busy homes are, and if fewer do, we understate it, while at the cap we cannot distinguish a home booked for 255 nights from one booked all year. Because other booking platforms are invisible to us, the true numbers are probably higher [@gla2020].
+
+#| **What we did to the data.** The file contains `{python} K2["n_total"]` listings, and we set aside `{python} K2["n_long"]` with minimum stays of `{python} K2["long_min"]` nights or more because these are closer to tenancies than to holiday lets, `{python} K2["n_stale"]` that were missing from the latest search and may no longer exist, `{python} K2["n_hotel"]` hotel rooms, and `{python} K2["nobook_txt"]`, which leaves `{python} K2["n_kept"]` active listings. Prices above `{python} K2["price_cap"]` a night (`{python} K2["n_price_over"]` listings) may be placeholders or genuine luxury lets and we cannot tell which, so these listings are left out of the income figures only and still count as listings. When each of these choices is changed in turn, along with the review rate and the distance used for "same block", our best estimate moves between `{python} K2["sens_lo"]` and `{python} K2["sens_hi"]` hosts, and the largest change came from *`{python} K2["sens_big"]`*.
+
 
 ```{python}
 #| label: fig-q2-tail
@@ -581,10 +583,8 @@ ax.legend(frameon=False, fontsize=8)
 for sp in ("top", "right"): ax.spines[sp].set_visible(False)
 plt.tight_layout(); plt.show()
 ```
+**How confident are we?** `{python} K2["conf"]` Because the behaviour and income signs both rely on the same estimated nights, `{python} K2["model_only_pct"]` of our professional hosts qualify only on the strength of those estimates, without any support from the number or location of their listings. We know least about who owns the homes behind the listings, so until boroughs can see who is letting what, any cut-off, whether it is two listings, five listings or an income threshold, will be applied with little knowledge of who it will catch, and the register due in 2027 is the first step towards closing that gap.
 
-**Analytical Methodology** The file contains `{python} K2["n_total"]` listings, and we set aside `{python} K2["n_long"]` with minimum stays of `{python} K2["long_min"]` nights or more because these are closer to tenancies than to holiday lets, `{python} K2["n_stale"]` that were missing from the latest search and may no longer exist, `{python} K2["n_hotel"]` hotel rooms, and `{python} K2["nobook_txt"]`, which leaves `{python} K2["n_kept"]` active listings. Prices above `{python} K2["price_cap"]` a night (`{python} K2["n_price_over"]` listings) may be placeholders or genuine luxury lets and we cannot tell which, so these listings are left out of the income figures only and still count as listings. When each of these choices is changed in turn, along with the review rate and the distance used for "same block", our best estimate moves between `{python} K2["sens_lo"]` and `{python} K2["sens_hi"]` hosts, and the largest change came from *`{python} K2["sens_big"]`*.
-
-**How confident are we?** `{python} K2["conf"]` Because the behaviour and income signs both rely on the same estimated nights, `{python} K2["model_only_pct"]` of our professional hosts qualify only on the strength of those estimates, without any support from the number or location of their listings. We know least about who owns the homes behind the listings, so until boroughs can see who is letting what, any cut-off, whether it is multiplr listings or an income threshold, will be applied with little knowledge of who it will catch, and the register due in 2027 is the first step towards closing the data gap.
 
 ```{python}
 #| label: q3-coverage-data
@@ -637,9 +637,7 @@ q3_hotel_label_total = f"{q3_affected.loc[q3_hotel_label, 'id'].nunique():,}"
 
 ## 3. How many properties would be affected by the opposition's proposal?
 
-London councils could have **`{python} q3_main_total` Airbnb listings** to check under the proposed registration scheme. Using active listings, we identified `{python} q3_host_count` accounts that met at least two of four indicators of professional hosting. These cover the number of active listings, estimated nights booked in entire homes, estimated gross revenue and how close a host’s listings are to one another. We then counted every distinct listing for an entire home or room linked to those accounts in the full September 2026 London file [@q3londonlistings2026]. We include room lets because the brief leaves their treatment open.
-
-The proposal gives no minimum number of booked nights for registration. Of the listings linked to the same accounts, **`{python} q3_active_total`** meet our criteria for active short-term listings. The remaining `{python} q3_difference` have a minimum stay of at least 30 nights, a “previous scrape” flag or no estimated booked nights in the past year. These conditions can overlap. Inside Airbnb checks that listings flagged as “previous scrape” are still on the site [@q3dictionary2022]. It estimates occupancy from guest reviews, so a zero estimate alone cannot establish that a property has left the market [@q3dataassumptions]. @tbl-q3-coverage shows how changing the number of indicators required to classify a host affects both counts.
+The listings linked to the same accounts, **`{python} q3_active_total`** meet our criteria for active short-term listings. The remaining `{python} q3_difference` have a minimum stay of at least 30 nights, a “previous scrape” flag or no estimated booked nights in the past year. These conditions can overlap. Inside Airbnb checks that listings flagged as “previous scrape” are still on the site [@q3dictionary2022]. It estimates occupancy from guest reviews, so a zero estimate alone cannot establish that a property has left the market [@q3dataassumptions]. @tbl-q3-coverage shows how changing the number of indicators required to classify a host affects both counts.
 
 ```{python}
 #| label: q3-coverage-table-output
@@ -658,7 +656,28 @@ print("\n: Accounts and listings at different indicator thresholds (main thresho
 
 Of the **`{python} q3_main_total` listings** linked to these hosts, `{python} q3_whole_total` were for entire homes and `{python} q3_room_total` were for private or shared rooms. This distinction matters when estimating how many properties are affected [@q3adamiak2022]. For example, two bedrooms in the same flat can appear as two separate listings even though they share an address [@q3cosh2020]. Counting each listing once gives councils a starting point for registration, but they would still need to establish how many distinct homes those listings represent.
 
-A further check shows why listing counts are an imperfect proxy for dwellings. In the detailed property field, hosts describe `{python} q3_hotel_label_total` of the `{python} q3_main_total` listings as hotel, aparthotel or hostel accommodation. Homes offered exclusively on other platforms are absent. An account may manage properties for several owners [@q3bosma2022]. To identify which homes would face higher Council Tax, councils would still need to match listings by address across platforms, check those addresses against local tax records and apply the final eligibility rules.
+A further check shows why listing counts are an imperfect proxy for dwellings. In the detailed property field, hosts describe `{python} q3_hotel_label_total` of the `{python} q3_main_total` listings as hotel, aparthotel or hostel accommodation. Homes offered exclusively on other platforms are absent. Some accounts manage properties for several owners [@q3bosma2022]. To identify which homes would face higher Council Tax, councils need to match listings by address across platforms, check those addresses against local tax records and apply the final eligibility rules.
+
+**For the Mayor**
+
+Supporting registration could help the Mayor regain the political initiative by responding to voters’ housing concerns and demonstrating a commitment to fair regulation. Boroughs could match registered addresses against council tenancy records to investigate the adviser’s suspected unauthorised subletting. Supporting such checks would expose the Mayor’s team to scrutiny, but refusing them could appear to protect the adviser.
+
+A further political risk comes from introducing an unfair or undeliverable tax. Around `{python} f"{review_share:.0%}"` of hosts classified as professional qualify solely through estimated bookings and income. Both indicators depend on nights inferred from guest reviews, so the same error could affect both. Tax bills based on these estimates could therefore be wrong. Moreover, the Mayor proposed the GLA’s share of Council Tax for 2026–27 and the London Assembly approved it [@glaPrecept26].
+
+**For residents**
+
+Airbnb growth has been linked to higher rents in the United States [@barronHousing]. Higher Council Tax may encourage some London owners to return properties to long-term renting, potentially easing local housing pressure. Registration could also improve neighbourhood conditions by providing verified addresses and contact details, making complaints easier to investigate.
+
+However, owners may sell their properties, raise nightly prices or absorb the additional cost rather than offer long-term tenancies. Therefore, fewer Airbnb listings would not necessarily mean more rental homes or lower rents. Regulation could also disadvantage households that share their homes to supplement their income. As @dataFeminism argue, the categories we use reflect choices about whom to count. Our definition of a professional landlord is an analytical choice rather than a legal category. Applying it without verification could impose unnecessary costs on ordinary residents.
+
+{{< pagebreak >}}
+
+**For the city**
+
+A national registration scheme is already being developed in England [@engRegister]. Access to registration data could help boroughs target enforcement without duplicating systems. A surcharge could also generate additional revenue from eligible properties that remain subject to Council Tax.
+
+However, implementation requires staff and funding. An initial 15-minute check of each of the `{python} listing_count` identified listings could require around `{python} staff_days` staff-days, assuming a 7.5-hour working day. Westminster, Kensington and Chelsea, and Camden together account for around `{python} f"{top_three:.0%}"` of the estimated workload (@fig-borough-coverage). This supports allocating enforcement resources according to local needs, with active listings checked first.
+
 
 ```{python}
 #| label: london-data

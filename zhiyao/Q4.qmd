@@ -126,8 +126,7 @@ hosts["place"] = hosts.index.isin(nearby_hosts)
 
 indicators = ["scale", "behaviour", "income", "place"]
 professional = hosts.loc[hosts[indicators].sum(axis=1) >= 2]
-review_share = (professional["behaviour"] & professional["income"]
-                & ~professional["scale"] & ~professional["place"]).mean()
+
 
 # Include all homes and rooms from these hosts, even if they are not active.
 room_types = ["Entire home/apt", "Private room", "Shared room"]
@@ -154,7 +153,7 @@ staff_days = f"{round(london_days, -2):,.0f}"
 
 Supporting registration could help the Mayor regain the political initiative by responding to voters’ housing concerns and demonstrating a commitment to fair regulation. Boroughs could match registered addresses against council tenancy records to investigate the adviser’s suspected unauthorised subletting. Supporting such checks would expose the Mayor’s team to scrutiny, but refusing them could appear to protect the adviser.
 
-A further political risk comes from introducing an unfair or undeliverable tax. Around `{python} f"{review_share:.0%}"` of hosts classified as professional qualify solely through estimated bookings and income. Both indicators depend on nights inferred from guest reviews, so the same error could affect both. Tax bills based on these estimates could therefore be wrong. Moreover, the Mayor proposed the GLA’s share of Council Tax for 2026–27 and the London Assembly approved it [@glaPrecept26]. The legal powers needed for a separate surcharge must be confirmed before making political commitments.
+The indicators used in this report depend on nights inferred from guest reviews, which is the most appropriate in this dataset but generallly weak as a indictor, as it's reliant on reviews being recorded correctly. Tax bills based on these estimates could therefore be wrong. Moreover, the Mayor proposed the GLA’s share of Council Tax for 2026–27 and the London Assembly approved it [@glaPrecept26]. The legal powers needed for a separate surcharge must be confirmed before making political commitments.
 
 **For residents**
 

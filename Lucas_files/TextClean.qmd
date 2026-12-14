@@ -112,6 +112,13 @@ pct_more_than_90 = more_than_90 / total_listings * 100
 pct_available_all_year = available_all_year / total_listings * 100
 ```
 
+## Recommendations to the Mayor
+
+1. Support registration but not endorse the Council Tax surcharge as proposed.
+2. Support a register that exempts resident hosts earning under the Rent a Room limit, with enforcement starting in the central boroughs. Suggested line for the mayor: *"We will protect Londoners who share their homes and act against those who run them as hotels."* 
+
+
+
 ## 1. Is Airbnb 'out of control' in London?
 
 Deciding if London has an out-of-control problem is almost entirely a question of perspective. London has one of the most developed regulatory frameworks for short-term rentals in the UKthroughthe90-dayrule,whichlimitsentire-homeshortletswithout planning permission. Under current legislation, it is unlawful for a residential property to be used as “temporary sleeping accommodation” for more than 90 nights in a calendar year without planning permission (City? of London Corporation, 2026). However, table 1 shows that, in a year’s worth of data, 52% of listings were advertised as available for more than 90 days. We consider literature to define a “professional host” later in this briefing.  While availability does not necessarily mean a property has exceeded the legal limit of stays, the scale of these listings raises questions about the effectiveness of existing enforcement mechanisms. In this breif, we rely on Inside Airbnb, an independent copy of the information Airbnb publishes about its listings, which is not endorsed by Airbnb and covers only that one platform [@insideairbnb].
@@ -728,8 +735,6 @@ top_three = workload.head(3)["total_days"].sum() / london_days
 listing_count = f"{len(flagged):,}"
 staff_days = f"{round(london_days, -2):,.0f}"
 ```
-
-**We recommend that the Mayor support registration but not endorse the Council Tax surcharge as proposed.** Registration could improve enforcement, while the effectiveness and fairness of higher taxation require further assessment.
 
 **For the Mayor**
 

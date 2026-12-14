@@ -385,18 +385,28 @@ map_df = boros.merge(
 
 fig, ax = plt.subplots(figsize=(10,8))
 
+from mapclassify import UserDefined
+
+# Define whole-number class breaks
+scheme = UserDefined(
+    map_df['entire_home'].dropna(),
+    bins=[40, 50, 60, 70, 80, 85]
+)
+
 map_df.plot(
     column='entire_home',
     cmap='coolwarm',
-    scheme='quantiles',
-    k=8,
+    scheme=scheme,
     legend=True,
     edgecolor='black',
     linewidth=0.8,
     ax=ax,
-  legend_kwds={
-        'title': '% of Airbnb by borough listed as entire home',
-        'loc': 'lower left'})
+    legend_kwds={
+        'title': '% of Airbnb by borough\nlisted as entire homes',
+        'loc': 'lower left',
+        'fmt': '{:.0f}'
+    }
+)
 
 boros.boundary.plot(
     ax=ax,
