@@ -221,16 +221,16 @@ fig, ax = plt.subplots(figsize=(10,8))
 map_df.plot(
     column='entire_home',
     cmap='coolwarm',
-    scheme='quantiles',
     k=8,
     legend=True,
     edgecolor='black',
     linewidth=0.8,
-    ax=ax,
-  legend_kwds={
-        'title': '% of Airbnb by borough listed as entire home',
-        'loc': 'lower left'}
+    ax=ax
 )
+
+#creating custom labels for my map
+legend = ax.get_legend()
+labels = ['<20%', '20-40%', '40-60%', '60-80%', '>80%']
 
 boros.boundary.plot(
     ax=ax,
@@ -549,8 +549,6 @@ Estimates of how often the limits on listings are broken depend heavily on who h
 - *Income:* estimated earnings above what a full-time worker would receive on the London Living Wage, about `{python} K2["llw"]` a year [@llw2026]. These figures are revenue before any costs are paid, so they overstate what a host actually keeps.
 - *Place:* two or more of a host's listings within `{python} K2["cluster_m"]` m of each other, which we use as a rough sign that they sit in the same building or on the same block. Airbnb blurs the shown location of each listing by up to `{python} K2["blur_m"]` m [@insideairbnb], so we allow double that distance.
 
-@tbl-q2-rules shows how many hosts each test picks out, and what share of listings and estimated income those hosts account for.
-
 
 ```{python}
 #| label: tbl-q2-rules
@@ -666,29 +664,34 @@ Of the **`{python} q3_main_total` listings** linked to these hosts, `{python} q3
 A further check shows why listing counts are an imperfect proxy for dwellings. In the detailed property field, hosts describe `{python} q3_hotel_label_total` of the `{python} q3_main_total` listings as hotel, aparthotel or hostel accommodation. Homes offered exclusively on other platforms are absent. Some accounts manage properties for several owners [@q3bosma2022]. To identify which homes would face higher Council Tax, councils need to match listings by address across platforms, check those addresses against local tax records and apply the final eligibility rules.
 
 
+{{< pagebreak >}}
+
+## 4. What are the likely pros and cons of the opposition's proposal (for the Mayor, for residents, and for the city)?
+
 ```{python}
-#| label: london-data
+#| label: q4-registration-data
+#| include: false
 
-# Practical 6: read the shared listings file located in the setup chunk.
-df = pd.read_csv(Q2_FILE, usecols=[
-    "id", "host_id", "room_type", "estimated_occupancy_l365d", "minimum_nights", "price", "neighbourhood_cleansed"
-])
-assert df["id"].is_unique and df[["host_id", "id"]].notna().all().all()
+q4_areas = pd.read_csv(Q2_FILE, usecols=["id", "neighbourhood_cleansed"])
+q4_listings = q3_affected[["id"]].copy()
+q4_listings["active"] = q4_listings.index.isin(q2_C.index)
+q4_listings = q4_listings.merge(q4_areas, on="id", how="left", validate="one_to_one")
+workload = q4_listings.groupby("neighbourhood_cleansed").agg(
+    total=("id", "size"), active=("active", "sum")
+)
+assert workload["total"].sum() == q3_main["listings"]
+assert workload["active"].sum() == q3_main["active"]
 
-# Practical 9: count listings per account, then join the counts to each listing.
-hosts = df.groupby("host_id").agg(listings=("id", "count")).reset_index()
-df = df.merge(hosts, on="host_id", how="left")
-# Listing-level coverage and estimated use in the September snapshot.
-screen = df["listings"] >= 2
-nights = df["estimated_occupancy_l365d"].fillna(0).clip(0, 255)
-intensive = (df["room_type"] == "Entire home/apt") & (df["minimum_nights"].fillna(1) < 30) & (nights > 90)
-coverage = {k: f"{(df['listings'] >= k).sum():,}" for k in (2, 4, 5)}
-target_share = f"{intensive[screen].mean():.0%}"
-whole_estimate = f"{round(intensive.sum(), -2):,}"
-private = df["room_type"] == "Private room"
-price = pd.to_numeric(df["price"].str.replace(r"[^0-9.-]", "", regex=True), errors="coerce")
-receipts = nights * price.where(price.between(0.01, 2000))
-room_income = f"{round(receipts[private].median(), -1):,.0f}"
+days_per_check = 15 / (7.5 * 60)
+workload["Active listings"] = workload["active"] * days_per_check
+workload["Other flagged listings"] = (workload["total"] - workload["active"]) * days_per_check
+workload["total_days"] = workload["total"] * days_per_check
+workload = workload.sort_values("total_days", ascending=False)
+
+listing_count = q3_main_total
+london_days = workload["total_days"].sum()
+staff_days = f"{round(london_days, -2):,.0f}"
+top_three = workload.head(3)["total_days"].sum() / london_days
 ```
 
 **For the Mayor**
@@ -703,8 +706,6 @@ Airbnb growth has been linked to higher rents in the United States [@barronHousi
 
 However, owners may sell their properties, raise nightly prices or absorb the additional cost rather than offer long-term tenancies. Therefore, fewer Airbnb listings would not necessarily mean more rental homes or lower rents. Regulation could also disadvantage households that share their homes to supplement their income. As @dataFeminism argue, the categories we use reflect choices about whom to count. Our definition of a professional landlord is an analytical choice rather than a legal category. Applying it without verification could impose unnecessary costs on ordinary residents.
 
-{{< pagebreak >}}
-
 **For the city**
 
 A national registration scheme is already being developed in England [@engRegister]. Access to registration data could help boroughs target enforcement without duplicating systems. A surcharge could also generate additional revenue from eligible properties that remain subject to Council Tax.
@@ -713,29 +714,23 @@ However, implementation requires staff and funding. An initial 15-minute check o
 
 ```{python}
 #| label: fig-borough-coverage
-#| out-width: 100%
+#| fig-cap: "Estimated registration workload by London borough"
 #| fig-pos: H
-#| fig-cap: "London, September 2026. Darker blue shows boroughs where a larger share of entire-home listings came from hosts with two or more London listings. Source: Inside Airbnb and FSDS borough boundaries."
-# Practical 9: groupby().agg(), reset_index(), merge(), then plot(column=...).
-homes = df[df["room_type"] == "Entire home/apt"].copy()
-homes["covered"] = homes["listings"] >= 2
-summary = homes.groupby("neighbourhood_cleansed").agg(
-    whole_homes=("id", "count"), covered_homes=("covered", "sum")
-).reset_index()
-summary["share"] = 100 * summary["covered_homes"] / summary["whole_homes"]
-
-# Borough boundaries: the shared copy loaded in the setup chunk.
-boros = BOROUGHS
-assert boros.crs is not None and boros.crs.to_epsg() == 27700
-assert boros.geometry.notna().all() and not boros.geometry.is_empty.any()
-boros = boros.merge(summary, left_on="NAME", right_on="neighbourhood_cleansed", how="left")
-assert len(boros) == 33 and boros["share"].notna().all()
-# Practical 7: colour by value and give the legend a unit.
-ax = boros.plot(column="share", cmap="Blues", legend=True, figsize=(10, 8),
-                edgecolor="white", linewidth=0.5,
-                legend_kwds={"label": "Share of whole-home listings (%)"})
-ax.set_title("Entire-home listings linked to multi-listing hosts", loc="center", fontsize=16, pad=12)
-ax.set_axis_off()
+#| out-width: 100%
+top = workload.head(10).sort_values("total_days")
+ax = top[["Active listings", "Other flagged listings"]].plot(
+    kind="barh", stacked=True, color=["#414141", "#C5C5C5"],
+    figsize=(7, 3.4), width=0.62
+)
+ax.set_xlabel("Estimated staff-days for initial checks")
+ax.set_ylabel("")
+ax.set_xlim(0, top["total_days"].max() * 1.17)
+ax.legend(loc="lower right", frameon=False)
+for i, days in enumerate(top["total_days"]):
+    ax.text(days + 3, i, f"{days:.1f}", va="center", fontsize=9)
+for side in ["top", "right", "left"]:
+    ax.spines[side].set_visible(False)
+plt.tight_layout()
 plt.show()
 ```
 

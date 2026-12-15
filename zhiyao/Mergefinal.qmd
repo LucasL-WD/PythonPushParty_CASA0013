@@ -221,16 +221,16 @@ fig, ax = plt.subplots(figsize=(10,8))
 map_df.plot(
     column='entire_home',
     cmap='coolwarm',
-    scheme='quantiles',
     k=8,
     legend=True,
     edgecolor='black',
     linewidth=0.8,
-    ax=ax,
-  legend_kwds={
-        'title': '% of Airbnb by borough listed as entire home',
-        'loc': 'lower left'}
+    ax=ax
 )
+
+#creating custom labels for my map
+legend = ax.get_legend()
+labels = ['<20%', '20-40%', '40-60%', '60-80%', '>80%']
 
 boros.boundary.plot(
     ax=ax,
@@ -548,8 +548,6 @@ Estimates of how often the limits on listings are broken depend heavily on who h
 - *Behaviour:* letting a whole home for more than 90 nights a year, which is the legal limit. Once a home is booked for about `{python} K2["ceil"]` nights, its owner has only `{python} K2["left"]` nights a year left to live there, so it is unlikely to be their main home.
 - *Income:* estimated earnings above what a full-time worker would receive on the London Living Wage, about `{python} K2["llw"]` a year [@llw2026]. These figures are revenue before any costs are paid, so they overstate what a host actually keeps.
 - *Place:* two or more of a host's listings within `{python} K2["cluster_m"]` m of each other, which we use as a rough sign that they sit in the same building or on the same block. Airbnb blurs the shown location of each listing by up to `{python} K2["blur_m"]` m [@insideairbnb], so we allow double that distance.
-
-@tbl-q2-rules shows how many hosts each test picks out, and what share of listings and estimated income those hosts account for.
 
 
 ```{python}
