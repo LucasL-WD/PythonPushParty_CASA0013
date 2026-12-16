@@ -17,6 +17,8 @@ execute:
 ---
 
 ```{python}
+# This group project made use of some small amount of generative artificial intelligence tools to support aspects of the work, including code debugging and the refinement of written content. AI-generated outputs were used to provide feedback on work and to assist group members in improving and developing content. All outputs were reviewed and altered by the group.
+
 #| label: setup
 #| include: false
 
@@ -29,30 +31,32 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 import matplotlib.pyplot as plt
+from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.patches import Patch
 from IPython.display import Markdown, display
 from scipy.spatial import cKDTree
 from pyproj import Transformer
 
 # ---- Bibliography file from GitHub --
+import time
+
 BIB_FILE = Path("bio.bib")
-if not BIB_FILE.exists() or BIB_FILE.stat().st_size == 0:
-    bib_tmp = BIB_FILE.with_name(BIB_FILE.name + ".part")
-    bib_err = None
-    for branch in ("main", "master"):
-        bib_url = f"https://raw.githubusercontent.com/TomGrout/fsds-bibliography/refs/heads/main/bio.bib"
-        try:
-            with urllib.request.urlopen(bib_url, timeout=60) as resp, open(bib_tmp, "wb") as out:
-                shutil.copyfileobj(resp, out)
-            bib_tmp.replace(BIB_FILE)
-            bib_err = None
-            break
-        except (urllib.error.URLError, TimeoutError) as err:
-            bib_tmp.unlink(missing_ok=True)
-            bib_err = err
-    if bib_err is not None:
+bib_url = f"https://raw.githubusercontent.com/TomGrout/fsds-bibliography/refs/heads/main/bio.bib?t={int(time.time())}"
+bib_tmp = BIB_FILE.with_name(BIB_FILE.name + ".part")
+try:
+    with urllib.request.urlopen(bib_url, timeout=60) as resp, open(bib_tmp, "wb") as out:
+        shutil.copyfileobj(resp, out)
+    bib_tmp.replace(BIB_FILE)
+except (urllib.error.URLError, TimeoutError) as err:
+    bib_tmp.unlink(missing_ok=True)
+    if not BIB_FILE.exists() or BIB_FILE.stat().st_size == 0:
         raise FileNotFoundError(
-            f"Could not find bio.bib locally or download it from TomGrout/fsds-bibliography ({bib_err})."
-        ) from bib_err
+            f"Could not find bio.bib locally or download it from TomGrout/fsds-bibliography ({err})."
+        ) from err
+
+bib_text = BIB_FILE.read_text(encoding="utf-8")
+for key in ("insideairbnb", "gla2020", "dataFeminism", "glaPrecept26", "engRegister"):
+    assert key in bib_text, f"Missing '{key}' in downloaded bio.bib!"
 
 # ---- listings file, found or downloaded once and shared by all sections --
 Q2_FILENAME = "20260917-London-listings.csv.gz"
@@ -113,57 +117,61 @@ pct_available_all_year = available_all_year / total_listings * 100
 
 ## Recommendations to the Mayor
 
-1. Support registration but not endorse the Council Tax surcharge as proposed.
-2. Support a register that exempts resident hosts earning under the Rent a Room limit, with enforcement starting in the central boroughs. Suggested line for the mayor: *"We will protect Londoners who share their homes and act against those who run them as hotels."* 
+1. **Back mandatory registration, but reject the proposed Council Tax surcharge.** Boroughs lack the data to enforce London's 90-day limit, whereas a surcharge based on unverified listing counts hits the wrong tax, tier of government, and target.
+2. **Protect home-sharers and focus enforcement on central boroughs.** Support a national register that exempts resident hosts earning under HMRC's £7,500 Rent a Room limit, with platform data-sharing and borough enforcement starting in Westminster, Kensington and Chelsea, and Camden.
+3. **Act immediately on the adviser's council flat.** Treat unauthorised subletting of social housing as an enforcement case under the July 2026 data-sharing agreement rather than defending it. Suggested line for the Mayor: *"We will protect Londoners who share their homes and act against those who run them as hotels."*
 
 
 
 ## 1. Is Airbnb 'out of control' in London?
 
-Deciding if London has an out-of-control problem is almost entirely a question of perspective. London has one of the most developed regulatory frameworks for short-term rentals in the UKthroughthe90-dayrule,whichlimitsentire-homeshortletswithout planning permission. Under current legislation, it is unlawful for a residential property to be used as “temporary sleeping accommodation” for more than 90 nights in a calendar year without planning permission (City? of London Corporation, 2026). However, table 1 shows that, in a year’s worth of data, 52% of listings were advertised as available for more than 90 days. We consider literature to define a “professional host” later in this briefing.  While availability does not necessarily mean a property has exceeded the legal limit of stays, the scale of these listings raises questions about the effectiveness of existing enforcement mechanisms. In this breif, we rely on Inside Airbnb, an independent copy of the information Airbnb publishes about its listings, which is not endorsed by Airbnb and covers only that one platform [@insideairbnb].
+Deciding if London has an out-of-control problem is almost entirely a question of perspective. London has one of the most developed regulatory frameworks for short-term rentals in the UK through the 90-day rule, which limits entire-home short lets without planning permission. Under current legislation, it is unlawful for a residential property to be used as “temporary sleeping accommodation” for more than 90 nights in a calendar year without planning permission (City of London Corporation, 2026). However, @tbl-summarytable shows that `{python} f"{pct_more_than_90:.0f}%"` of listings were advertised as available for more than 90 days. While calendar availability does not prove a property exceeded the legal stay limit, the scale of these listings raises questions about existing enforcement. In this brief, we rely on Inside Airbnb, an independent scrape of public Airbnb listings that is not endorsed by Airbnb and covers only that one platform [@insideairbnb].
 
 The UK Government identified the rapid expansion of short-term lets as a policy concern and introduced provisions for a registration scheme through the UK Parliament (2023). The proposed register is intended to provide local authorities with improved information and powers to understand the distribution of short-term lets and manage their cumulative impacts (Department for Culture, Media and Sport, 2024). These concerns are reflected within academic literature. Shabrina, Arcaute and Batty (2019) argue that, if left unmanaged, short-term lets can contribute to rising rental costs and remove housing stock from the longer-term market, potentially undermining local authorities’ ability to meet housing targets.
 
 ```{python}
 #| label: fig-Map1
-#| fig-cap: "Price of listing per night (£)"
-fig, ax = plt.subplots(figsize=(10,10))
+#| fig-cap: "Price of listing per night (£)."
 
-# Borough polygons
-boros.plot(ax=ax,
-    facecolor='white',
-    edgecolor='black',
-    linewidth=0.8)
+price_labels = ["<£50", "£50–£100", "£100–£150", "£150–£200", "£200–£250", "£250–£300", ">£300"]
+price_max = max(301.0, float(gdf["price"].max()) + 1.0)
+price_bins = [0, 50, 100, 150, 200, 250, 300, price_max]
+price_colors = plt.get_cmap("YlOrRd")(np.linspace(0.15, 0.95, len(price_labels)))
+price_cmap = ListedColormap(price_colors)
+price_norm = BoundaryNorm(price_bins, len(price_labels))
 
-# Airbnb points by price
-gdf.plot(
+fig, ax = plt.subplots(figsize=(8.5, 6.8))
+BOROUGHS.plot(ax=ax, facecolor="white", edgecolor="black", linewidth=0.8)
+gdf.sort_values("price").plot(
     ax=ax,
-    column='price',
-    scheme='quantiles',
-    k=8,
-    cmap='YlOrRd',
+    column="price",
+    cmap=price_cmap,
+    norm=price_norm,
     markersize=2,
-    alpha=0.6,
-    legend=True,
-  legend_kwds={
-        'title': 'Price (£ per night)',
-        'loc': 'lower left'})
+    alpha=0.65,
+)
 
-leg = ax.get_legend()
-leg.set_title('Price (£ per night)')
-
-ax.set_title(
-    'London Airbnb Listings by Price (£)',
-    fontsize=14)
-
-ax.axis('off')
-
+ax.legend(
+    handles=[Patch(color=c, label=l) for c, l in zip(price_colors, price_labels)],
+    title="Price (£ per night)",
+    loc="lower left",
+    frameon=True,
+    facecolor="white",
+    framealpha=0.9,
+    edgecolor="none",
+    fontsize=8.5,
+    title_fontsize=9,
+)
+ax.set_title("London Airbnb Listings by Price (£)", fontsize=13)
+ax.axis("off")
 plt.tight_layout()
 plt.show()
 ```
-Figure 1 shows the distribution of Airbnb listings and their pricing across London. The map shows a pattern of higher costs associated with listings within central boroughs such as Westminster, Kensington and Chelsea and Camden. The issue can be described as one of spatial concentration. City-wide averages mask substantial local variation and potentially acute pressures in specific neighbourhoods (Shabrina et al., 2022). Researchers studied the impacts of Airbnb-induced gentrification, which can impact local neighbours in connection with these clusters, and found that clustering accelerated the cost of long-term rentals in those neighbourhoods. From this perspective and in connection with central governments' keen eye on unlocking housing, Airbnb may look out of control, but we make assumptions that Airbnb listings cause the increase in rental costs in the local area but it could also be that rental prices in the local area have driven up the costs of maintaing and Airbnb listing. As we outline from the start, concluding on this question is all in the perspective of what we include and don't include. At a city-wide level, however, the scale of Airbnb’s presence appears relatively sparse. Figure 2 shows the distribution of listings that are registered as “entire homes” by borough in London. It could be argued that specific boroughs in London have an out-of-control problem with clustered Airbnb listings, even if London as a whole cannot be characterised as having an out-of control Airbnb sector.
 
-The Airbnb data has been processed by Airbnb and elements have been removed. Python Push Party would advise that you use caution with the analysis contained within this report, as we do not know what data has been removed and whether Airbnb listings are truly captured within the data. 
+
+@fig-Map1 shows the distribution and nightly pricing of Airbnb listings across London, with higher prices concentrated in central boroughs such as Westminster, Kensington and Chelsea, and Camden. The issue is primarily one of spatial concentration: city-wide averages mask substantial local variation and acute pressures in specific neighbourhoods (Shabrina et al., 2022). Research on Airbnb-induced gentrification links local clusters to faster long-term rent growth, though reverse causality is also possible where high underlying rents raise the cost of maintaining a listing. At a city-wide level, Airbnb's footprint appears relatively sparse, whereas @fig-Map2 highlights high shares of entire-home listings in central boroughs. Specific boroughs therefore face concentrated pressure even if London as a whole cannot be characterised as having an out-of-control sector.
+
+Because Inside Airbnb scrapes public listing pages rather than platform booking logs, exact occupancy is unobserved and coordinates are blurred by up to 150 m [@insideairbnb]. Listings on competing platforms (such as Vrbo and Booking.com) are also excluded, so these figures should be treated as a single-platform lower bound rather than a complete market census. 
 
 
 ```{python}
@@ -214,37 +222,37 @@ map_df = boros.merge(
 
 ```{python}
 #| label: fig-Map2
-#| fig-cap: "% of airbnb by borough listed as entire home."
+#| fig-cap: "Percentage of Airbnb listings by borough listed as entire homes."
 
-fig, ax = plt.subplots(figsize=(10,8))
+eh_labels = ["<20%", "20–40%", "40–60%", "60–80%", ">80%"]
+eh_bins = [0, 20, 40, 60, 80, 100.1]
+eh_colors = plt.get_cmap("YlOrRd")(np.linspace(0.15, 0.92, len(eh_labels)))
+eh_cmap = ListedColormap(eh_colors)
+eh_norm = BoundaryNorm(eh_bins, len(eh_labels))
 
+fig, ax = plt.subplots(figsize=(8.5, 6.8))
 map_df.plot(
-    column='entire_home',
-    cmap='coolwarm',
-    k=8,
-    legend=True,
-    edgecolor='black',
+    column="entire_home",
+    cmap=eh_cmap,
+    norm=eh_norm,
+    edgecolor="black",
     linewidth=0.8,
-    ax=ax
-)
-
-#creating custom labels for my map
-legend = ax.get_legend()
-labels = ['<20%', '20-40%', '40-60%', '60-80%', '>80%']
-
-boros.boundary.plot(
     ax=ax,
-    color='black',
-    linewidth=0.8
 )
 
-ax.set_title(
-    'Percentage of Airbnb Listings that are Entire Homes by Borough',
-    fontsize=14
+ax.legend(
+    handles=[Patch(color=c, label=l) for c, l in zip(eh_colors, eh_labels)],
+    title="Entire homes (%)",
+    loc="lower left",
+    frameon=True,
+    facecolor="white",
+    framealpha=0.9,
+    edgecolor="none",
+    fontsize=8.5,
+    title_fontsize=9,
 )
-
-ax.axis('off')
-
+ax.set_title("Percentage of Airbnb Listings that are Entire Homes by Borough", fontsize=13)
+ax.axis("off")
 plt.tight_layout()
 plt.show()
 
@@ -258,34 +266,17 @@ entire_home_count = joined['entire_home'].sum()
 
 ```{python}
 #| label: tbl-summarytable
-#| tbl-cap: "Calculated summary data from Airbnb Listing data."
+#| tbl-cap: "Summary of London Airbnb listings (September 2026)."
 
-summary_table = pd.DataFrame({
-    "Reference": [1, 2, 3, 4],
-    "Metric": [
-        "Total listings",
-        "Available for >90 days",
-        "Available all year (365 days)",
-        "Entire homes >253 nights"
-    ],
-    "Count": [
-        total_listings,
-        more_than_90,
-        available_all_year,
-        entire_home_count,
-    ],
-    "Percentage": [
-        100.00,
-        round(pct_more_than_90, 2),
-        round(pct_available_all_year, 2),
-        round(pct_entire_home, 2)
-    ]
-})
-
-display(
-    summary_table.style
-    .hide(axis="index")
-    .format({"Percentage": "{:.2f}%"}))
+q1_table_md = "\n".join([
+    "| Reference | Metric | Count | Percentage |",
+    "|---:|:---|---:|---:|",
+    f"| 1 | Total listings | {total_listings:,} | 100.00% |",
+    f"| 2 | Available for >90 days | {more_than_90:,} | {pct_more_than_90:.2f}% |",
+    f"| 3 | Available all year (365 days) | {available_all_year:,} | {pct_available_all_year:.2f}% |",
+    f"| 4 | Entire-home listings (all) | {int(entire_home_count):,} | {pct_entire_home:.2f}% |",
+])
+display(Markdown(q1_table_md))
 
 ```
 
@@ -542,7 +533,7 @@ Q2_TABLE_MD = "\n".join([
 
 Estimates of how often the limits on listings are broken depend heavily on who holds the data: figures supplied by Airbnb to Hackney implied that fewer than 3% of its Airbnb properties exceeded the limit, whereas Camden's own research found that 48% did in 2019, although the two boroughs used different methods and the results cannot be compared directly [@londoncouncils2020]. 
 
-**What makes a landlord "professional"? We consider the conditions below:** 
+**What makes a landlord "professional"?** 
 
 - *Scale:* running `{python} K2["scale_min"]` or more active listings, which suggests a business but will miss someone operating from a single flat and may wrongly include a resident who rents out several rooms in their own house.
 - *Behaviour:* letting a whole home for more than 90 nights a year, which is the legal limit. Once a home is booked for about `{python} K2["ceil"]` nights, its owner has only `{python} K2["left"]` nights a year left to live there, so it is unlikely to be their main home.
@@ -558,13 +549,24 @@ Estimates of how often the limits on listings are broken depend heavily on who h
 #| tbl-colwidths: [46, 13, 13, 14, 14]
 display(Markdown(Q2_TABLE_MD))
 ```
+
+
 **Why the numbers need care.**
 
 - *Averages hide how unevenly listings and income are shared.* `{python} K2["skew"]` Overall, `{python} K2["single_pct"]` of hosts run a single listing, while the `{python} K2["big_n"]` hosts with more than ten run `{python} K2["big_list_pct"]` of all listings (@fig-q2-tail). This is consistent with the GLA's 2019 finding that 84% of hosts had a single listing and that the 1% of hosts with more than ten listings ran 15% of active lets [@gla2020].
 - *A host is not always a landlord.* Some of the largest hosts are agencies managing homes on behalf of owners, which our data cannot reveal, so the number of people who actually own these homes is unknown, and a register that requires hosts to sign up would identify the manager and not necessarily the owner who benefits.
 - *Bookings and income are estimates drawn from a single platform.* Inside Airbnb infers nights booked from guest reviews, assuming that half of guests leave a review and that the average stay is three nights, and it caps the result at 70% of the year [@insideairbnb]. If more guests leave reviews than assumed, we overstate how busy homes are, and if fewer do, we understate it, while at the cap we cannot distinguish a home booked for 255 nights from one booked all year. Because other booking platforms are invisible to us, the true numbers are probably higher [@gla2020].
 
-#| **What we did to the data.** The file contains `{python} K2["n_total"]` listings, and we set aside `{python} K2["n_long"]` with minimum stays of `{python} K2["long_min"]` nights or more because these are closer to tenancies than to holiday lets, `{python} K2["n_stale"]` that were missing from the latest search and may no longer exist, `{python} K2["n_hotel"]` hotel rooms, and `{python} K2["nobook_txt"]`, which leaves `{python} K2["n_kept"]` active listings. Prices above `{python} K2["price_cap"]` a night (`{python} K2["n_price_over"]` listings) may be placeholders or genuine luxury lets and we cannot tell which, so these listings are left out of the income figures only and still count as listings. When each of these choices is changed in turn, along with the review rate and the distance used for "same block", our best estimate moves between `{python} K2["sens_lo"]` and `{python} K2["sens_hi"]` hosts, and the largest change came from *`{python} K2["sens_big"]`*.
+```{python}
+# # What we did to the data. The file contains 91,954 listings, and we set aside 1,886 with minimum stays of 30
+# nights or more because these are closer to tenancies than to holiday lets, 31,070 that were missing from the
+# latest search and may no longer exist, 186 hotel rooms, and 19,459 with no estimated bookings in the last year,
+# which leaves 39,353 active listings. Prices above £2,000 a night (38 listings) may be placeholders or genuine
+# luxury lets and we cannot tell which, so these listings are left out of the income figures only and still count
+# as listings. When each of these choices is changed in turn, along with the review rate and the distance used
+# for “same block”, our best estimate moves between 4,100 and 6,900 hosts, and the largest change came from
+# assuming 30% of guests leave reviews.
+```
 
 ```{python}
 #| label: fig-q2-tail
@@ -642,7 +644,7 @@ q3_hotel_label_total = f"{q3_affected.loc[q3_hotel_label, 'id'].nunique():,}"
 
 ## 3. How many properties would be affected by the opposition's proposal?
 
-The listings linked to the same accounts, **`{python} q3_active_total`** meet our criteria for active short-term listings. The remaining `{python} q3_difference` have a minimum stay of at least 30 nights, a “previous scrape” flag or no estimated booked nights in the past year. These conditions can overlap. Inside Airbnb checks that listings flagged as “previous scrape” are still on the site [@q3dictionary2022]. It estimates occupancy from guest reviews, so a zero estimate alone cannot establish that a property has left the market [@q3dataassumptions]. @tbl-q3-coverage shows how changing the number of indicators required to classify a host affects both counts.
+Of the **`{python} q3_main_total`** whole-home or room listings linked to these **`{python} q3_host_count`** accounts, **`{python} q3_active_total`** meet our criteria for active short-term listings. These conditions can overlap. Inside Airbnb checks that listings flagged as “previous scrape” are still on the site [@q3dictionary2022]. It estimates occupancy from guest reviews, so a zero estimate alone cannot establish that a property has left the market [@q3dataassumptions]. @tbl-q3-coverage shows how changing the number of indicators required to classify a host affects both counts.
 
 ```{python}
 #| label: q3-coverage-table-output
